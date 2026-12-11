@@ -1,0 +1,71 @@
+{% extends "davomat/base.html" %}
+{% load static %}
+{% block title %}Davomat tablosi{% endblock %}
+
+{% block content %}
+<h1>Davomat tablosi — {{ day|date:"d.m.Y" }}</h1>
+{% include "davomat/_daybar.html" %}
+
+{# ---- hisoblagichlar ---- #}
+<div class="stats-grid">
+  <div class="panel stat-card">
+    <div class="stat-num stat-came">{{ came_count }}</div>
+    <div class="muted">O'tgan</div>
+  </div>
+  <div class="panel stat-card">
+    <div class="stat-num stat-absent">{{ absent_count }}</div>
+    <div class="muted">O'tmagan</div>
+  </div>
+  <div class="panel stat-card">
+    <div class="stat-num stat-excused">{{ excused_count }}</div>
+    <div class="muted">Sababli</div>
+  </div>
+</div>
+
+{# ---- shu kungi darslar ---- #}
+{% if lessons %}
+<div class="panel panel-tight">
+  {% for l in lessons %}
+  <div class="py-4">
+    <strong>{{ l.group.name }}</strong>
+    {% if l.start_time %}<span class="muted">{{ l.start_time|time:"H:i" }}–{{ l.end_time|time:"H:i" }}</span>{% endif %}
+    {% if l.topic %}— Mavzu: {{ l.topic }}{% else %}<span class="muted">— mavzu yozilmagan</span>{% endif %}
+    {% if l.finalized_at %}<span class="ok">(yakunlangan)</span>{% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+{# ---- guruhlar xulosasi ---- #}
+{% if group_rows %}
+<div class="panel tablewrap mb-16">
+<table>
+<tr>
+  <th>Guruh</th>
+  {% if show_teachers %}<th>Ustoz</th>{% endif %}
+  <th>Jami</th>
+  <th>O'tgan</th>
+  <th>O'tmagan</th>
+  <th>Sababli</th>
+  <th>Dars</th>
+</tr>
+{% for r in group_rows %}
+<tr>
+  <td>{{ r.group.name }}</td>
+  {% if show_teachers %}<td>{{ r.teacher.full_name|default:"-" }}</td>{% endif %}
+  <td>{{ r.total }}</td>
+  <td>{{ r.came }}</td>
+  <td>{{ r.absent }}</td>
+  <td>{{ r.excused }}</td>
+  <td>{% if r.held %}<span class="ok">O'tgan</span>{% else %}<span class="muted">O'tmagan</span>{% endif %}</td>
+</tr>
+{% endfor %}
+</table>
+</div>
+{% endif %}
+
+{# bugungi tablo o'zi yangilanib turadi #}
+{% if is_today %}
+<script src="{% static 'js/board.js' %}"></script>
+{% endif %}
+{% endblock %}

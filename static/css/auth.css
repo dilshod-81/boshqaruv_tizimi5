@@ -1,0 +1,16 @@
+/* Kirish va ro'yxatdan o'tish sahifalari */
+:root { color-scheme: dark; }
+body { margin:0; min-height:100vh; background:#0f172a; color:#e5e7eb;
+       font-family:system-ui,sans-serif; display:flex; align-items:center; justify-content:center; padding:16px; }
+form { width:100%; max-width:360px; background:#1e293b; padding:24px; border-radius:16px; }
+form.register { max-width:380px; }
+h1 { margin:0 0 16px; font-size:1.4rem; }
+label { display:block; margin:0 0 4px; font-size:.9rem; color:#cbd5e1; }
+input { width:100%; padding:12px; margin-bottom:12px; border-radius:10px;
+        border:1px solid #475569; background:#0f172a; color:inherit; font-size:1rem; box-sizing:border-box; }
+button { width:100%; padding:12px; border:0; border-radius:10px; background:#2563eb; color:#fff; font-size:1rem; cursor:pointer; }
+.err { color:#fca5a5; margin-bottom:12px; }
+.field-err { color:#fca5a5; margin:-6px 0 12px; font-size:.9rem; }
+.field-err ul { margin:0; padding-left:18px; }
+.hint { color:#94a3b8; font-size:.8rem; margin:-8px 0 12px; }
+a { color:#93c5fd; display:block; margin-top:14px; text-align:center; }

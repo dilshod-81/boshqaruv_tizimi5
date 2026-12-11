@@ -1,0 +1,21 @@
+{% extends "davomat/base.html" %}
+{% load static %}
+{% block title %}Yuz orqali kirish{% endblock %}
+
+{% block content %}
+<h1>Ustoz: yuz orqali kirish</h1>
+<p class="muted">Kameraga qarang. Yuzingiz tanilsa, profilingiz o'zi ochiladi.</p>
+
+{% csrf_token %}
+<div id="cfg" hidden data-checkin-url="{% url 'checkin' %}"></div>
+
+<div class="panel panel-narrow">
+  <video id="video" autoplay muted playsinline class="cam-video"></video>
+  <p id="status" class="cam-status">Modellar yuklanmoqda...</p>
+  <a href="{% url 'login' %}">Parol bilan kirish</a>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js"></script>
+<script src="{% static 'js/liveness.js' %}?v=6"></script>
+<script src="{% static 'js/face_login.js' %}?v=4"></script>
+{% endblock %}

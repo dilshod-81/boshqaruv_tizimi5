@@ -1,0 +1,28 @@
+{# kun va guruh tanlash paneli: present / absent / board sahifalarida ishlatiladi #}
+{% with d=day|date:'Y-m-d' %}
+{% querystring date=d group=group_id as qs %}
+<form method="get" class="daybar-form">
+  <label for="d-date">Sana</label>
+  <input id="d-date" type="date" name="date" value="{{ d }}">
+
+  <label for="d-group">Guruh</label>
+  <select id="d-group" name="group">
+    <option value="">Hammasi</option>
+    {% for g in groups %}
+    <option value="{{ g.id }}" {% if g.id == group_id %}selected{% endif %}>{{ g.name }}</option>
+    {% endfor %}
+  </select>
+
+  <button type="submit">Ko'rish</button>
+
+  <a href="{% url 'daily_pdf' %}{{ qs }}" class="daybtn">
+    Kunlik PDF
+  </a>
+  <a href="{% url 'weekly_pdf' %}{{ qs }}" class="daybtn">
+    Haftalik PDF
+  </a>
+  <a href="{% url 'semester_pdf' %}{{ qs }}" class="daybtn">
+    Semestr PDF
+  </a>
+</form>
+{% endwith %}

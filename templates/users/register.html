@@ -1,0 +1,26 @@
+{% load static %}
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ro'yxatdan o'tish</title>
+<link rel="stylesheet" href="{% static 'css/auth.css' %}">
+</head>
+<body>
+<form method="post" novalidate class="register">
+  <h1>Ustoz sifatida ro'yxatdan o'tish</h1>
+  {% csrf_token %}
+  {% if form.non_field_errors %}<div class="field-err">{{ form.non_field_errors }}</div>{% endif %}
+  {% for field in form %}
+    <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+    {{ field }}
+    {% if field.name == "password1" %}<div class="hint">Kamida 8 belgi, faqat raqamlardan iborat bo'lmasin.</div>{% endif %}
+    {% if field.errors %}<div class="field-err">{{ field.errors }}</div>{% endif %}
+  {% endfor %}
+  <button type="submit">Ro'yxatdan o'tish</button>
+  <a href="{% url 'login' %}">Akkauntim bor — kirish</a>
+  <a href="{% url 'kiosk' %}">← Kioskga qaytish</a>
+</form>
+</body>
+</html>

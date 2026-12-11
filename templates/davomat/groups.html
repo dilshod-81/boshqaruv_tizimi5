@@ -1,0 +1,156 @@
+{% load static %}
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guruhlar va o'quvchilar</title>
+<link rel="stylesheet" href="{% static 'css/groups.css' %}">
+<link rel="stylesheet" href="{% static 'css/utils.css' %}">
+<link rel="stylesheet" href="{% static 'css/group_tabs.css' %}">
+<script src="{% static 'js/groups.js' %}" defer></script>
+<script src="{% static 'js/confirm.js' %}" defer></script>
+</head>
+<body>
+<div class="page">
+
+  <div class="top">
+    <h1>Guruhlar va o'quvchilar</h1>
+    <a href="{% url 'profile' %}?date={% now 'Y-m-d' %}">← Profilga qaytish</a>
+  </div>
+
+  {% for m in messages %}
+    <div class="msg {{ m.tags }}">{{ m }}</div>
+  {% endfor %}
+
+  <!-- yangi guruh -->
+  <div class="card">
+    <h2>Yangi guruh</h2>
+    <form method="post" action="{% url 'group_create' %}" class="row mt-10">
+      {% csrf_token %}
+      <input type="text" name="name" maxlength="100" placeholder="Guruh nomi" required>
+      <button type="submit">Guruh yaratish</button>
+    </form>
+  </div>
+
+  <!-- yangi o'quvchi -->
+  {% if groups %}
+  <div class="card">
+    <h2>Yangi o'quvchi</h2>
+    <form method="post" action="{% url 'student_add' %}" class="row mt-10">
+      {% csrf_token %}
+      <input type="text" name="full_name" maxlength="200" placeholder="F.I.SH." required>
+      <select name="group_id" required>
+        {% for g in groups %}<option value="{{ g.id }}">{{ g.name }}</option>{% endfor %}
+      </select>
+      <button type="submit">Qo'shish</button>
+    </form>
+    <div class="meta mt-8">Qo'shgandan keyin darhol yuzini kiritish sahifasiga o'tasiz.</div>
+  </div>
+  {% endif %}
+
+  <!-- guruhlar ro'yxati (tanlash uchun) -->
+  {% if groups %}
+  <div class="card">
+    <h2>Guruhlar</h2>
+    <div class="row mt-10" id="group-tabs">
+      {% for g in groups %}
+        <button type="button" class="gray tab" data-target="group-{{ g.pk }}">
+          {{ g.name }} ({{ g.students.all|length }})
+        </button>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  <!-- tanlangan guruh o'quvchilari -->
+  {% for g in groups %}
+  <div class="card group-card" id="group-{{ g.pk }}" hidden>
+    <div class="row between">
+      <h2>{{ g.name }} <span class="meta">({{ g.students.all|length }} ta o'quvchi)</span></h2>
+      <div class="row">
+        <form method="post" action="{% url 'group_rename' g.pk %}" class="row">
+          {% csrf_token %}
+          <input type="text" name="name" value="{{ g.name }}" maxlength="100" class="minw-110">
+          <button type="submit" class="gray">Nomini o'zgartirish</button>
+        </form>
+        <form method="post" action="{% url 'group_delete' g.pk %}"
+              data-confirm="«{{ g.name }}» guruhini o'chirasizmi?">
+          {% csrf_token %}
+          <button type="submit" class="red">O'chirish</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="mt-12">
+      {% for s in g.students.all %}
+        <div class="student">
+          <div class="name">{{ s.full_name }}</div>
+          <div class="meta">
+            PIN: {{ s.pin }} ·
+            {% if s.face %}<span class="ok">yuz kiritilgan</span>{% else %}<span class="no">yuz kiritilmagan</span>{% endif %}
+            · <a href="{% url 'enroll' s.pk %}">{% if s.face %}yuzni yangilash{% else %}yuzni kiritish{% endif %}</a>
+          </div>
+          <details>
+            <summary>Tahrirlash</summary>
+            <form method="post" action="{% url 'student_edit' s.pk %}" class="row mt-8">
+              {% csrf_token %}
+              <input type="text" name="full_name" value="{{ s.full_name }}" maxlength="200">
+              <select name="group_id">
+                {% for gg in groups %}
+                  <option value="{{ gg.id }}" {% if gg.id == s.group_id %}selected{% endif %}>{{ gg.name }}</option>
+                {% endfor %}
+              </select>
+              <label class="meta"><input type="checkbox" name="new_pin" value="1"> yangi PIN</label>
+              <button type="submit">Saqlash</button>
+            </form>
+            <div class="row mt-8">
+              <form method="post" action="{% url 'student_assign' %}">
+                {% csrf_token %}
+                <input type="hidden" name="student_id" value="{{ s.pk }}">
+                <input type="hidden" name="group_id" value="">
+                <button type="submit" class="gray">Guruhdan chiqarish</button>
+              </form>
+              <form method="post" action="{% url 'student_delete' s.pk %}"
+                    data-confirm="{{ s.full_name }} o'chirilsinmi? Davomat tarixi ham o'chadi.">
+                {% csrf_token %}
+                <button type="submit" class="red">O'chirish</button>
+              </form>
+            </div>
+          </details>
+        </div>
+      {% empty %}
+        <div class="empty">Bu guruhda hali o'quvchi yo'q.</div>
+      {% endfor %}
+    </div>
+  </div>
+  {% empty %}
+  <div class="card empty">Hozircha guruh yo'q. Yuqorida birinchi guruhingizni yarating.</div>
+  {% endfor %}
+
+  <!-- guruhsiz o'quvchilar -->
+  {% if free_students %}
+  <div class="card">
+    <h2>Guruhsiz o'quvchilar</h2>
+    {% for s in free_students %}
+      <div class="student">
+        <div class="name">{{ s.full_name }}</div>
+        {% if groups %}
+        <form method="post" action="{% url 'student_assign' %}" class="row mt-6">
+          {% csrf_token %}
+          <input type="hidden" name="student_id" value="{{ s.pk }}">
+          <select name="group_id" required>
+            {% for g in groups %}<option value="{{ g.id }}">{{ g.name }}</option>{% endfor %}
+          </select>
+          <button type="submit">Guruhga qo'shish</button>
+        </form>
+        {% endif %}
+      </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+</div>
+
+</body>
+</html>

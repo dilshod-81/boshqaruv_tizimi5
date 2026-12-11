@@ -1,0 +1,99 @@
+{% extends "davomat/base.html" %}
+{% load static %}
+{% block title %}Video davomat{% endblock %}
+
+{% block content %}
+<h1>Video orqali davomat</h1>
+<p class="muted">100+ talabani bir vaqtda kamera oqimidan yoki yozib olingan video fayldan avtomatik ajratib belgilash.</p>
+
+{% csrf_token %}
+<div id="vcfg" hidden data-process-url="{% url 'video_attendance_process' %}"></div>
+
+<div class="panel">
+  <div class="row">
+    <label for="groupSelect">Guruh:</label>
+    <select id="groupSelect">
+      <option value="">Barcha guruhlar</option>
+      {% for g in groups %}
+        <option value="{{ g.pk }}" {% if g.pk == group_id %}selected{% endif %}>{{ g.name }}</option>
+      {% endfor %}
+    </select>
+
+    <button type="button" class="btn primary" id="modeCamBtn">Jonli kamera</button>
+    <button type="button" class="btn" id="modeFileBtn">Video fayl yuklash</button>
+
+    <label class="row" id="strictWrap">
+      <input type="checkbox" id="strictCheck">
+      <span>Qattiq jonlilik (ko'z yumish)</span>
+    </label>
+  </div>
+</div>
+
+<!-- Jonli kamera bo'limi -->
+<div class="panel" id="camPanel">
+  <div class="row mb-16">
+    <button type="button" class="btn primary" id="startCamBtn">Kamerani yoqish</button>
+    <button type="button" class="btn danger" id="stopCamBtn" disabled>To'xtatish</button>
+    <select id="camDeviceSelect" hidden></select>
+    <label class="row">
+      <input type="checkbox" id="camMirrorCheck" checked>
+      <span>Oynali ko'rinish</span>
+    </label>
+    <span id="camStatus" class="muted">Tayyor</span>
+  </div>
+  <div class="v-stage">
+    <video id="camVideo" autoplay muted playsinline class="v-video mirrored"></video>
+    <canvas id="camOverlay" class="v-overlay"></canvas>
+  </div>
+</div>
+
+<!-- Video fayl yuklash bo'limi -->
+<div class="panel" id="filePanel" hidden>
+  <div class="row mb-16">
+    <input type="file" id="videoFileInput" accept="video/*">
+    <button type="button" class="btn primary" id="scanVideoBtn" disabled>Videoni tahlil qilish</button>
+    <span id="fileStatus" class="muted">MP4 / WebM / MOV video tanlang</span>
+  </div>
+  <div class="v-stage">
+    <video id="fileVideo" muted playsinline controls class="v-video"></video>
+    <canvas id="fileOverlay" class="v-overlay"></canvas>
+  </div>
+</div>
+
+<!-- Natijalar -->
+<div class="stats-grid">
+  <div class="panel stat-card">
+    <div class="stat-num stat-came" id="vStatNew">0</div>
+    <div class="muted">Yangi keldi</div>
+  </div>
+  <div class="panel stat-card">
+    <div class="stat-num" id="vStatAlready">0</div>
+    <div class="muted">Avval belgilangan</div>
+  </div>
+  <div class="panel stat-card">
+    <div class="stat-num stat-excused" id="vStatSpoof">0</div>
+    <div class="muted">Soxta rasm rad etildi</div>
+  </div>
+</div>
+
+<div class="panel tablewrap">
+  <h2>Natijalar</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Talaba</th>
+        <th>Guruh</th>
+        <th>Vaqt</th>
+        <th>Holat</th>
+      </tr>
+    </thead>
+    <tbody id="vResultsBody">
+      <tr><td colspan="4" class="muted">Hali natija yo'q.</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js"></script>
+<script src="{% static 'js/liveness.js' %}?v=6"></script>
+<script src="{% static 'js/video_attendance.js' %}?v=5"></script>
+{% endblock %}

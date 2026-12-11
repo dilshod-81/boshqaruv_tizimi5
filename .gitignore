@@ -1,0 +1,21 @@
+# Python va virtual muhitlar
+.env/
+.venv/
+.venv*/
+venv/
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Ma'lumotlar bazasi va yuklangan media fayllar
+db.sqlite3
+db.sqlite3-journal
+media/
+staticfiles/
+
+# Tizim va muharrir fayllari
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/

@@ -1,0 +1,30 @@
+{% load static %}
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ustoz yuzini kiritish</title>
+<link rel="stylesheet" href="{% static 'css/camera.css' %}">
+</head>
+<body>
+<div class="wrap">
+  <h1>Ustoz yuzini kiritish</h1>
+  <div class="sub">{{ teacher.full_name }}</div>
+  {% csrf_token %}
+
+  <div id="cfg" hidden
+       data-save-url="{% url 'save_teacher_face' teacher.pk %}"
+       data-done-url="{% url 'profile' %}?date={% now 'Y-m-d' %}"></div>
+
+  <video id="video" autoplay muted playsinline></video>
+  <div id="msg">Modellar yuklanmoqda...</div>
+  <button id="btn" type="button" disabled>Yuzni saqlash</button>
+
+  <a href="{% url 'profile' %}?date={% now 'Y-m-d' %}">← Orqaga</a>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js"></script>
+<script src="{% static 'js/enroll.js' %}"></script>
+</body>
+</html>

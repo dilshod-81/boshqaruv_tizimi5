@@ -1,0 +1,24 @@
+{% load static %}
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ustoz kirishi</title>
+<link rel="stylesheet" href="{% static 'css/auth.css' %}">
+</head>
+<body>
+<form method="post">
+  <h1>Ustoz kirishi</h1>
+  {% csrf_token %}
+  {% if messages %}{% for m in messages %}<div class="err">{{ m }}</div>{% endfor %}{% endif %}
+  {% if form.errors %}<div class="err">Login yoki parol noto'g'ri.</div>{% endif %}
+  <input type="text" name="username" placeholder="Login" autocomplete="username" required autofocus>
+  <input type="password" name="password" placeholder="Parol" autocomplete="current-password" required>
+  <input type="hidden" name="next" value="{{ next }}">
+  <button type="submit">Kirish</button>
+  {% if registration_open %}<a href="{% url 'register' %}">Ro'yxatdan o'tish</a>{% endif %}
+  <a href="{% url 'kiosk' %}">← Kioskga qaytish</a>
+</form>
+</body>
+</html>

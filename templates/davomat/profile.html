@@ -1,0 +1,201 @@
+{% extends "davomat/base.html" %}
+{% block title %}{{ teacher.full_name }} — profil{% endblock %}
+
+{% block content %}
+<div class="panel">
+  <div class="row">
+    {% if teacher.photo %}<img class="photo" src="{{ teacher.photo.url }}" alt="">{% endif %}
+    <div>
+      <h1 class="m-0">{{ teacher.full_name }}</h1>
+      {% if teacher.phone %}<span class="muted">{{ teacher.phone }}</span>{% endif %}
+      <div class="mt-03">
+        {% if teacher.has_face %}
+          <span class="ok">Yuz kiritilgan</span> · <a href="{% url 'enroll_teacher' teacher.pk %}">yangilash</a>
+        {% else %}
+          <span class="muted">Yuz kiritilmagan</span> · <a href="{% url 'enroll_teacher' teacher.pk %}">yuzni kiritish</a>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  <details class="mt-08">
+    <summary>Profilni tahrirlash</summary>
+    <form method="post" action="{% url 'teacher_edit' %}" enctype="multipart/form-data" class="row mt-06">
+      {% csrf_token %}
+      <input name="full_name" value="{{ teacher.full_name }}" placeholder="F.I.SH." required>
+      <input name="phone" value="{{ teacher.phone }}" placeholder="Telefon">
+      <input type="file" name="photo" accept="image/*">
+      <button class="btn primary" type="submit">Saqlash</button>
+    </form>
+  </details>
+</div>
+
+<div class="panel">
+  <h2>Dars jadvali</h2>
+  <form method="get" class="row">
+    {% if group_id %}<input type="hidden" name="group" value="{{ group_id }}">{% endif %}
+    <a class="btn" href="{{ sched_prev }}" aria-label="Oldingi kun">←</a>
+    <input type="date" name="date" value="{{ sched_day|date:'Y-m-d' }}" aria-label="Sana">
+    <button class="btn" type="submit">Ko'rish</button>
+    <a class="btn" href="{{ sched_next }}" aria-label="Keyingi kun">→</a>
+    <a class="btn" href="{{ sched_today }}">Bugun</a>
+  </form>
+  <p class="mt-12"><b>{{ sched_day|date:"d.m.Y" }}</b>, {{ sched_weekday }}</p>
+  {% if day_schedule %}
+  <div class="tablewrap">
+    <table>
+      <tr><th>Vaqt</th><th>Guruh</th><th>Fan</th><th>Xona</th><th>Turi</th></tr>
+      {% for s in day_schedule %}
+      <tr>
+        <td>{{ s.start_time|time:"H:i" }}–{{ s.end_time|time:"H:i" }}</td>
+        <td>{{ s.group.name }}</td>
+        <td>{{ s.subject|default:"-" }}</td>
+        <td>{{ s.room|default:"-" }}</td>
+        <td>{{ s.get_tur_display }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+  {% elif not sched_in_semester %}
+  <p class="muted">Bu sana faol semestr oralig'ida emas.</p>
+  {% else %}
+  <p class="muted">Bu kunda dars yo'q.</p>
+  {% endif %}
+
+  {% if schedule %}
+  <details class="mt-08">
+    <summary>Haftalik jadval (hamma kunlar)</summary>
+  <div class="tablewrap">
+    <table>
+      <tr><th>Semestr</th><th>Kun</th><th>Vaqt</th><th>Guruh</th><th>Fan</th><th>Xona</th><th>Turi</th><th></th></tr>
+      {% for s in schedule %}
+      <tr>
+        <td>{{ s.semester.name }}</td>
+        <td>{{ s.get_weekday_display }}</td>
+        <td>{{ s.start_time|time:"H:i" }}–{{ s.end_time|time:"H:i" }}</td>
+        <td>{{ s.group.name }}</td>
+        <td>{{ s.subject|default:"-" }}</td>
+        <td>{{ s.room|default:"-" }}</td>
+        <td>{{ s.get_tur_display }}</td>
+        <td>
+          <form method="post" action="{% url 'schedule_delete' s.pk %}" data-confirm="Bu dars har haftadan o'chadi. O'chirasizmi?">
+            {% csrf_token %}<button class="btn danger" type="submit">O'chirish</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+  </details>
+  {% else %}
+  <p class="muted">Haftalik jadval hali kiritilmagan.</p>
+  {% endif %}
+
+  {% if groups and semesters %}
+  <details class="mt-08">
+    <summary>Jadvalga dars qo'shish</summary>
+    <form method="post" action="{% url 'schedule_add' %}" class="row mt-06">
+      {% csrf_token %}
+      <select name="semester" aria-label="Semestr">
+        {% for sem in semesters %}<option value="{{ sem.pk }}">{{ sem.name }}</option>{% endfor %}
+      </select>
+      <select name="group" aria-label="Guruh">
+        {% for g in groups %}<option value="{{ g.pk }}">{{ g.name }}</option>{% endfor %}
+      </select>
+      <select name="weekday" aria-label="Hafta kuni">
+        {% for num, name in weekdays %}<option value="{{ num }}">{{ name }}</option>{% endfor %}
+      </select>
+      <input type="time" name="start_time" required aria-label="Boshlanish">
+      <input type="time" name="end_time" required aria-label="Tugash">
+      <input name="subject" placeholder="Fan" maxlength="150">
+      <input name="room" placeholder="Xona" maxlength="50" class="w-90">
+      <select name="tur" aria-label="Dars turi">
+        {% for val, name in turlar %}<option value="{{ val }}">{{ name }}</option>{% endfor %}
+      </select>
+      <button class="btn primary" type="submit">Qo'shish</button>
+    </form>
+  </details>
+  {% elif not semesters %}
+  <p class="muted">Faol semestr yo'q. Semestrni admin qo'shadi.</p>
+  {% endif %}
+</div>
+
+<div class="panel">
+  <h2>Dars mavzusi</h2>
+  <p class="muted mt-0">Mavzu jadvaldagi shu vaqtdagi darsga (parasiga) yoziladi.</p>
+  {% if groups %}
+  <form method="post" action="{% url 'lesson_save' %}" class="row">
+    {% csrf_token %}
+    <select name="group_id" aria-label="Guruh">
+      {% for g in groups %}<option value="{{ g.pk }}">{{ g.name }}</option>{% endfor %}
+    </select>
+    <input type="date" name="date" value="{% now 'Y-m-d' %}" aria-label="Sana">
+    <input name="topic" placeholder="Bugungi dars mavzusi" maxlength="255" required class="grow-240">
+    <button class="btn primary" type="submit">Mavzuni saqlash</button>
+  </form>
+  {% else %}
+  <p class="muted">Mavzu yozish uchun avval <a href="{% url 'groups' %}">guruh yarating</a>.</p>
+  {% endif %}
+</div>
+
+<div class="panel">
+  <form method="get" class="row">
+    <label for="group">Guruh</label>
+    <select id="group" name="group">
+      <option value="">Hammasi</option>
+      {% for g in groups %}<option value="{{ g.pk }}" {% if g.pk == group_id %}selected{% endif %}>{{ g.name }}</option>{% endfor %}
+    </select>
+    <label for="date">Sana</label>
+    <input type="date" id="date" name="date" value="{{ one_day|date:'Y-m-d' }}">
+    <button class="btn" type="submit">Ko'rish</button>
+  </form>
+  <div class="row">
+    {% if one_day %}<a class="btn" href="{% url 'daily_pdf' %}?date={{ one_day|date:'Y-m-d' }}&amp;group={{ group_id|default_if_none:'' }}">PDF: shu kun</a>{% endif %}
+    <a class="btn" href="{% url 'weekly_pdf' %}?group={{ group_id|default_if_none:'' }}">PDF: shu hafta</a>
+    <a class="btn" href="{% url 'weekly_pdf' %}?group={{ group_id|default_if_none:'' }}&amp;week=prev">PDF: o'tgan hafta</a>
+  </div>
+</div>
+
+{% if not one_day %}
+<p class="muted">Davomatni ko'rish uchun yuqoridan sanani tanlang.</p>
+{% endif %}
+
+{% if one_day %}
+{% for b in blocks %}
+<section class="panel">
+  {% for l in b.lessons %}
+    <div class="lesson">
+      <b>{{ l.group.name }}</b>
+      {% if l.start_time %}<span class="muted">{{ l.start_time|time:"H:i" }}–{{ l.end_time|time:"H:i" }}</span>{% endif %}
+      <span>Mavzu: {{ l.topic|default:"—" }}</span>
+      {% if show_teachers %}<span class="muted">Ustoz: {{ l.teacher.full_name|default:"-" }}</span>{% endif %}
+      {% if l.finalized_at %}
+        <span class="ok">Yakunlangan</span>
+        <span class="muted">
+          (kelgan {{ l.summary.came|default:0 }},
+          sababli {{ l.summary.excused|default:0 }},
+          kelmagan {{ l.summary.absent|default:0 }})
+        </span>
+      {% endif %}
+      <details>
+        <summary>Mavzuni o'zgartirish</summary>
+        <form method="post" action="{% url 'lesson_save' %}" class="row mt-04">
+          {% csrf_token %}
+          <input type="hidden" name="lesson_id" value="{{ l.pk }}">
+          <input name="topic" value="{{ l.topic }}" maxlength="255" required class="grow-240">
+          <button class="btn primary" type="submit">Saqlash</button>
+        </form>
+      </details>
+      {% if not l.finalized_at %}
+      <form method="post" action="{% url 'lesson_delete' l.pk %}" data-confirm="Bu darsni o'chirasizmi?">
+        {% csrf_token %}<button class="btn danger" type="submit">O'chirish</button>
+      </form>
+      {% endif %}
+    </div>
+  {% endfor %}
+</section>
+{% empty %}
+<p class="muted">Ko'rsatadigan kun yo'q.</p>
+{% endfor %}
+
+{% endif %}
+{% endblock %}

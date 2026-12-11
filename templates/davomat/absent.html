@@ -1,0 +1,116 @@
+{% extends "davomat/base.html" %}
+{% block title %}Davomatdan o'tmaganlar{% endblock %}
+
+{% block content %}
+<h1>Davomatdan o'tmaganlar — {{ day|date:"d.m.Y" }}</h1>
+{% include "davomat/_daybar.html" %}
+
+{# ---- shu kungi darslar (vaqti va mavzusi) ---- #}
+{% if lessons %}
+<div class="panel panel-tight">
+  {% for l in lessons %}
+  <div class="py-4">
+    <strong>{{ l.group.name }}</strong>
+    {% if l.start_time %}
+      <span class="muted">{{ l.start_time|time:"H:i" }}–{{ l.end_time|time:"H:i" }}</span>
+    {% endif %}
+    {% if l.topic %}— Mavzu: {{ l.topic }}{% else %}<span class="muted">— mavzu yozilmagan</span>{% endif %}
+    {% if l.finalized_at %}<span class="ok">(yakunlangan)</span>{% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+{# ---- guruhlar xulosasi (guruh nomi bosiladigan havola) ---- #}
+{% if group_rows %}
+<div class="panel tablewrap">
+<table>
+<tr>
+  <th>Guruh</th>
+  {% if show_teachers %}<th>Ustoz</th>{% endif %}
+  <th>Dars mavzusi</th>
+  <th>Jami</th>
+  <th>O'tgan</th>
+  <th>O'tmagan</th>
+  <th>Sababli</th>
+  <th>Dars</th>
+</tr>
+{% for r in group_rows %}
+<tr>
+  <td>
+    <a href="?date={{ day|date:'Y-m-d' }}&group={{ r.group.id }}">{{ r.group.name }}</a>
+  </td>
+  {% if show_teachers %}<td>{{ r.teacher.full_name|default:"-" }}</td>{% endif %}
+  <td>{% for t in r.topics %}{{ t }}{% if not forloop.last %}, {% endif %}{% empty %}-{% endfor %}</td>
+  <td>{{ r.total }}</td>
+  <td>{{ r.came }}</td>
+  <td>{{ r.absent }}</td>
+  <td>{{ r.excused }}</td>
+  <td>{% if r.held %}<span class="ok">O'tgan</span>{% else %}<span class="muted">O'tmagan</span>{% endif %}</td>
+</tr>
+{% endfor %}
+</table>
+</div>
+{% endif %}
+
+{# ---- o'tmaganlar ro'yxati: faqat guruh tanlanganda ---- #}
+{% if group_id %}
+
+<p>
+  <a href="?date={{ day|date:'Y-m-d' }}">← Barcha guruhlar</a>
+</p>
+
+<h2>
+  O'tmaganlar ({{ absent|length }})
+  <span class="muted note-sm">
+    — jami {{ group_total }}, shundan sababli {{ excused_count }}
+  </span>
+</h2>
+
+{% if absent %}
+<div class="panel tablewrap">
+<table>
+<tr>
+  <th>F.I.SH.</th>
+  <th>Guruh</th>
+  {% if show_teachers %}<th>Ustoz</th>{% endif %}
+  <th>Qo'shgan</th>
+  <th>Holati</th>
+  {% if not show_teachers %}<th></th>{% endif %}
+</tr>
+{% for s in absent %}
+<tr{% if s.id in excused_ids %} class="row-excused"{% endif %}>
+  <td>{{ s.full_name }}</td>
+  <td>{{ s.group.name|default:"-" }}</td>
+  {% if show_teachers %}<td>{{ s.group.teacher.full_name|default:"-" }}</td>{% endif %}
+  <td>{{ s.created_by.full_name|default:"-" }}</td>
+  <td>
+    {% if s.id in excused_ids %}
+      <strong class="txt-excused">Sababli</strong>
+    {% else %}
+      <span class="txt-absent">Kelmagan</span>
+    {% endif %}
+  </td>
+  {% if not show_teachers %}
+  <td>
+    <form method="post" action="{% url 'excuse_toggle' s.id %}">
+      {% csrf_token %}
+      <input type="hidden" name="date" value="{{ day|date:'Y-m-d' }}">
+      <button type="submit">
+        {% if s.id in excused_ids %}Bekor qilish{% else %}Sababli{% endif %}
+      </button>
+    </form>
+  </td>
+  {% endif %}
+</tr>
+{% endfor %}
+</table>
+</div>
+{% else %}
+<p class="muted">Bu guruhda hamma davomatdan o'tgan.</p>
+{% endif %}
+
+{% else %}
+<p class="muted">O'tmaganlar ro'yxatini ko'rish uchun yuqoridagi jadvaldan guruhni tanlang.</p>
+{% endif %}
+{% endblock %}

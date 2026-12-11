@@ -1,0 +1,24 @@
+/* Yuz kiritish sahifalari (o'quvchi va ustoz) */
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin:0; min-height:100vh; background:#0f172a; color:#e5e7eb; padding:24px 16px;
+       font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+       display:flex; flex-direction:column; align-items:center; }
+.wrap { width:100%; max-width:520px; }
+h1 { margin:0 0 4px; font-size:1.4rem; }
+.sub { color:#94a3b8; margin-bottom:14px; }
+video { width:100%; border-radius:16px; background:#000; transform:scaleX(-1); border:3px solid #334155; }
+video.ok { border-color:#22c55e; }
+video.err { border-color:#ef4444; }
+#msg { margin-top:14px; padding:14px 16px; border-radius:12px; background:#1e293b; min-height:56px; }
+button { margin-top:14px; width:100%; padding:14px; border:0; border-radius:12px;
+         background:#2563eb; color:#fff; font-size:1.05rem; cursor:pointer; }
+button:disabled { background:#475569; cursor:default; }
+a { color:#93c5fd; display:inline-block; margin-top:16px; }
+.upload { margin-top: 1rem; text-align: center; }
+.upload .or { margin: .75rem 0 .5rem; color: #94a3b8; font-size: .9rem; }
+.upload .uprow { display: flex; gap: .5rem; justify-content: center; flex-wrap: wrap; }
+.upload input[type=file] { max-width: 260px; }
+#previewWrap { display: none; margin-top: .75rem; }
+#preview { max-width: 240px; max-height: 240px; border-radius: 8px; object-fit: cover; }
+#upMsg { margin-top: .5rem; font-size: .9rem; }

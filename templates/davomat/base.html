@@ -1,0 +1,56 @@
+{% load static %}
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Davomat{% endblock %}</title>
+<link rel="stylesheet" href="{% static 'css/base.css' %}">
+<link rel="stylesheet" href="{% static 'css/utils.css' %}">
+<script src="{% static 'js/confirm.js' %}" defer></script>
+</head>
+<body>
+<nav class="top">
+  <span class="brand">Davomat</span>
+  <a href="{% url 'kiosk' %}">Kamera</a>
+  {% if user.is_authenticated %}
+    <a href="{% url 'present_list' %}">O'tganlar</a>
+    <a href="{% url 'absent_list' %}">O'tmaganlar</a>
+    <a href="{% url 'board' %}">Tablo</a>
+    <a href="{% url 'video_attendance' %}">Video davomat</a>
+    {% if user.teacher_profile %}
+      <a href="{% url 'profile' %}">Profil</a>
+      <a href="{% url 'groups' %}">Guruhlar</a>
+    {% endif %}
+    {# {% if user.is_staff %}<a href="{% url 'admin:index' %}">Admin</a>{% endif %} #}
+    <span class="spacer"></span>
+    <form method="post" action="{% url 'logout' %}" class="nav-logout">
+      {% csrf_token %}
+      <button type="submit">Chiqish</button>
+    </form>
+  {% else %}
+    <span class="spacer"></span>
+    <a href="{% url 'face_login' %}">Yuz bilan kirish</a>
+    <a href="{% url 'login' %}">Kirish</a>
+    <a href="{% url 'register' %}">Ro'yxatdan o'tish</a>
+  {% endif %}
+</nav>
+
+<main>
+  {% if messages %}
+  <ul class="messages">
+    {% for m in messages %}<li class="{{ m.tags }}">{{ m }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+
+  {% block content %}{% endblock %}
+</main>
+
+{% if site_authors %}
+<footer class="site">
+  Mualliflar:
+  {% for a in site_authors %}{{ a.full_name }}{% if a.role %} ({{ a.role }}){% endif %}{% if not forloop.last %}, {% endif %}{% endfor %}
+</footer>
+{% endif %}
+</body>
+</html>

@@ -1,0 +1,1660 @@
+import io
+import json
+import math
+from collections import defaultdict
+from datetime import date, timedelta
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+from django.utils.http import urlencode
+from django.conf import settings
+from django.contrib import messages
+from django.contrib.auth import login
+from django.contrib.auth.mixins import UserPassesTestMixin
+from django.core.cache import cache
+from django.db.models import Count, Q
+from django.http import Http404, HttpResponse, JsonResponse
+from django.shortcuts import get_object_or_404, redirect
+from django.urls import reverse
+from django.utils import timezone
+from django.utils.dateparse import parse_date, parse_time
+from django.views import View
+from django.views.generic import TemplateView
+from PIL import Image
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+from django.core.exceptions import ValidationError
+
+from users.models import Teacher
+from users.utils import is_teacher
+
+from .models import (
+    Attendance, Dars, DarsJadvali, Guruh, Sababli, Semestr, Student, generate_pin,
+)
+from .attendance_service import finalize_due_lessons, get_or_create_lesson, mark_attendance, pick_slot
+
+THRESHOLD = 0.59           # kichikroq = qattiqroq tanish (uzoqroq masofa uchun 0.59)
+MARGIN = 0.05              # eng yaqin ikki o'quvchi orasidagi minimal farq
+TEACHER_THRESHOLD = 0.57   # ustoz yuzi bilan kirish chegarasi
+TEACHER_SESSION_SECONDS = 15 * 60  # yuz orqali kirgan ustoz sessiyasi 15 daqiqa
+MAX_FAILS = 5              # xato PIN urinishlari soni
+LOCK_SECONDS = 300         # bloklash muddati (5 daqiqa)
+FACE_RATE_LIMIT = 120      # 1 daqiqada bitta IP dan maksimal yuz tekshiruv so'rovlari
+FACE_RATE_WINDOW = 60
+MAX_PHOTO_SIZE = 5 * 1024 * 1024  # 5 MB
+MAX_BATCH_FACES = 40       # bitta kiosk so'rovidagi maksimal yuzlar soni
+MAX_VIDEO_BATCH_FACES = 150  # ustoz video tahlilidagi maksimal yuzlar soni
+
+
+# ---------- yordamchi funksiyalar ----------
+
+def _client_ip(request):
+    # X-Forwarded-For faqat ishonchli proxy (Nginx) ortida o'qiladi.
+    # settings.py da TRUST_PROXY_HEADERS = True qiling, agar Nginx ortida bo'lsangiz.
+    if getattr(settings, "TRUST_PROXY_HEADERS", False):
+        forwarded = request.META.get("HTTP_X_FORWARDED_FOR")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+    return request.META.get("REMOTE_ADDR", "unknown")
+
+
+def _dist(a, b):
+    return math.dist(a, b)
+
+
+def _valid_descriptor(desc):
+    return (
+        isinstance(desc, list)
+        and len(desc) == 128
+        and all(
+            isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+            for x in desc
+        )
+    )
+
+
+def _fnum(val, default=0.0):
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+        return float(val)
+    return default
+
+
+def _verify_liveness(liveness, strict=False):
+    """Kamera orqali jonli yuzni tekshirish (rasm/telefon ekranidan aldashga qarshi)."""
+    if not isinstance(liveness, dict):
+        return False, "Jonlilik ma'lumoti yuborilmadi (rasm bilan kirish taqiqlangan)."
+    if liveness.get("screen_detected"):
+        return False, "Telefon ekrani yoki rasm ramkasi aniqlandi."
+    if liveness.get("static_photo"):
+        return False, "Harakatsiz rasm aniqlandi. Jonli yuz ko'rsating."
+
+    frames = liveness.get("frames", 0)
+    if not isinstance(frames, int) or isinstance(frames, bool) or frames < 5:
+        return False, "Yuz yetarlicha kadrda kuzatilmadi. Kameraga biroz qarab turing."
+
+    ear_delta = _fnum(liveness.get("ear_delta"))
+    yaw_delta = _fnum(liveness.get("yaw_delta"))
+    pitch_delta = _fnum(liveness.get("pitch_delta"))
+    non_rigid = _fnum(liveness.get("non_rigid"))
+    blink = bool(liveness.get("blink"))
+
+    if strict or bool(liveness.get("strict")):
+        if blink and ear_delta >= 0.036:
+            return True, ""
+        return False, "Qattiq tekshiruv: ko'zingizni pirpirating."
+
+    if blink and ear_delta >= 0.036:
+        return True, ""
+
+    if (yaw_delta >= 0.095 or pitch_delta >= 0.085) and non_rigid >= 0.035:
+        return True, ""
+
+    return False, "Rasm bilan kirish taqiqlangan. Ko'zingizni pirpirating yoki boshingizni buring!"
+
+
+def _load_face_candidates(students_qs=None, include_teachers=True):
+    """Bazadan faol yuz deskriptorlarini bir marta yuklab oladi."""
+    candidates = []
+    if students_qs is None:
+        students_qs = Student.objects.filter(is_active=True)
+    for st in students_qs.exclude(face__isnull=True).select_related("group"):
+        if _valid_descriptor(st.face):
+            candidates.append(("student", st, st.face))
+    if include_teachers:
+        for t in (
+            Teacher.objects.filter(is_active=True, user__isnull=False, user__is_active=True)
+            .exclude(face__isnull=True).select_related("user")
+        ):
+            if _valid_descriptor(t.face):
+                candidates.append(("teacher", t, t.face))
+    return candidates
+
+
+def _match_face(desc, candidates):
+    """Eng yaqin nomzodni topadi. Topilsa (kind, obj, best_d, second_d, limit), aks holda (None, None, ...)."""
+    if not candidates:
+        return None, None, 9.0, 9.0, THRESHOLD
+
+    scored = sorted(
+        ((_dist(desc, face), kind, obj) for kind, obj, face in candidates),
+        key=lambda c: c[0],
+    )
+    best_d, kind, obj = scored[0]
+    second_d = next(
+        (d for d, k, o in scored[1:] if not (k == kind and o.pk == obj.pk)),
+        9.0,
+    )
+    limit = TEACHER_THRESHOLD if kind == "teacher" else THRESHOLD
+    if best_d < limit and (second_d - best_d) >= MARGIN:
+        return kind, obj, best_d, second_d, limit
+    return None, None, best_d, second_d, limit
+
+
+def _is_real_image(f):
+    try:
+        Image.open(f).verify()
+        return True
+    except Exception:
+        return False
+    finally:
+        f.seek(0)
+
+
+def build_group_rows(groups, students_qs, days):
+    """Har bir kun va har bir guruh uchun: dars bo'lganmi, mavzu, nechta o'tgan/o'tmagan.
+    Natija: {sana: [qator, ...]}. Dars o'tgan = shu kuni Dars (mavzu) yozilgan
+    yoki kamida bitta o'quvchi davomatdan o'tgan."""
+    groups = list(groups)
+    totals = {
+        r["group_id"]: r["n"]
+        for r in students_qs.order_by().values("group_id").annotate(n=Count("id"))
+    }
+    came = {}
+    for r in (
+        Attendance.objects.filter(date__in=days, student__in=students_qs)
+        .order_by()
+        .values("date", "student__group_id")
+        .annotate(n=Count("student", distinct=True))
+    ):
+        came[(r["date"], r["student__group_id"])] = r["n"]
+    topics = defaultdict(list)
+    for l in Dars.objects.filter(date__in=days, group__in=groups):
+        if l.topic:
+            topics[(l.date, l.group_id)].append(l.topic)
+
+    # sababli deb belgilanganlar (o'zi kelib o'tganlar hisobga olinmaydi)
+    attended = set(
+        Attendance.objects.filter(date__in=days, student__in=students_qs)
+        .values_list("date", "student_id")
+    )
+    excused = defaultdict(int)
+    for d_, sid, gid in Sababli.objects.filter(
+        date__in=days, student__in=students_qs
+    ).values_list("date", "student_id", "student__group_id"):
+        if (d_, sid) not in attended:
+            excused[(d_, gid)] += 1
+
+    result = {}
+    for d in days:
+        rows = []
+        for g in groups:
+            total = totals.get(g.id, 0)
+            c = came.get((d, g.id), 0)
+            exc = excused.get((d, g.id), 0)
+            tp = topics.get((d, g.id), [])
+            rows.append({
+                "group": g,
+                "teacher": g.teacher,
+                "total": total,
+                "came": c,
+                "absent": max(total - c - exc, 0),  # sababsiz o'tmaganlar
+                "excused": exc,
+                "topics": tp,
+                "held": bool(tp) or c > 0,
+            })
+        result[d] = rows
+    return result
+
+
+# ---------- ruxsatlar ----------
+
+class StaffOrTeacherMixin(UserPassesTestMixin):
+    """Ustoz (faqat o'z guruhi) yoki admin/staff (hamma o'quvchi)."""
+    login_url = "login"
+
+    def test_func(self):
+        user = self.request.user
+        return is_teacher(user) or (user.is_authenticated and user.is_staff)
+
+    def get_students(self):
+        user = self.request.user
+        qs = Student.objects.filter(is_active=True)
+        if is_teacher(user):
+            return qs.filter(group__teacher=user.teacher_profile)
+        return qs
+
+    def get_groups(self):
+        """Ustoz faqat o'z guruhlarini, admin/staff hammasini ko'radi."""
+        user = self.request.user
+        qs = Guruh.objects.select_related("teacher").order_by("name")
+        if is_teacher(user):
+            return qs.filter(teacher=user.teacher_profile)
+        return qs
+
+    def get_group_id(self):
+        """?group=<id> faqat ruxsat etilgan guruhlar ichida bo'lsa qaytadi, aks holda None."""
+        if hasattr(self, "_group_id_cache"):
+            return self._group_id_cache
+        gid = self.request.GET.get("group", "")
+        if gid.isdigit() and self.get_groups().filter(pk=int(gid)).exists():
+            self._group_id_cache = int(gid)
+        else:
+            self._group_id_cache = None
+        return self._group_id_cache
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        finalize_due_lessons()  # tugagan darslar davomati qotiriladi
+        # Ustoz faqat o'zini ko'radi, shuning uchun ustoz ismlari faqat admin/staff'ga kerak
+        context["show_teachers"] = not is_teacher(self.request.user)
+        return context
+
+    def get_group_students(self):
+        """O'quvchilar: ruxsat doirasida, tanlangan guruh bo'lsa shu guruh bilan."""
+        qs = self.get_students()
+        gid = self.get_group_id()
+        return qs.filter(group_id=gid) if gid else qs
+
+
+class TeacherOnlyMixin(StaffOrTeacherMixin):
+    """Faqat ustozlar. Admin kirsa, o'tganlar sahifasiga yo'naltiriladi."""
+
+    def test_func(self):
+        return is_teacher(self.request.user)
+
+    def handle_no_permission(self):
+        user = self.request.user
+        if user.is_authenticated and user.is_staff:
+            return redirect("present_list")
+        return super().handle_no_permission()
+
+
+class DayMixin:
+    def get_one_day(self):
+        """?date=YYYY-MM-DD bo'lsa shu kun, bo'lmasa None."""
+        try:
+            return parse_date(self.request.GET.get("date", ""))
+        except ValueError:
+            return None
+
+    def get_day(self):
+        """?date bo'lsa shu kun, bo'lmasa bugun."""
+        return self.get_one_day() or timezone.localdate()
+
+    def get_lessons(self, day):
+        qs = Dars.objects.filter(date=day).select_related("group", "teacher")
+        user = self.request.user
+        if is_teacher(user):
+            qs = qs.filter(group__teacher=user.teacher_profile)
+        gid = self.get_group_id()
+        if gid:
+            qs = qs.filter(group_id=gid)
+        return qs
+
+    def get_group_rows(self, day, only_selected=False):
+        """Tanlangan kun uchun guruhlar xulosasi.
+        only_selected=True bo'lsa va guruh tanlangan bo'lsa, faqat shu guruh qaytadi."""
+        groups = self.get_groups()
+        gid = self.get_group_id()
+        if only_selected and gid:
+            groups = groups.filter(pk=gid)
+        return build_group_rows(list(groups), self.get_students(), [day])[day]
+
+
+# ---------- kiosk (talabalar uchun, login kerak emas) ----------
+
+class KioskView(TemplateView):
+    template_name = "davomat/kiosk.html"
+
+
+class CheckinView(View):
+    http_method_names = ["post"]
+
+    def mark(self, student):
+        # davomat o'quvchining O'Z GURUHI darsiga yoziladi
+        return JsonResponse(mark_attendance(student))
+
+    def login_teacher(self, request, teacher):
+        login(request, teacher.user, backend="django.contrib.auth.backends.ModelBackend")
+        request.session.set_expiry(TEACHER_SESSION_SECONDS)
+        return JsonResponse({
+            "ok": True,
+            "teacher": True,
+            "name": teacher.full_name,
+            "redirect": f"{reverse('profile')}?date={timezone.localdate():%Y-%m-%d}",
+        })
+
+    def check_pin(self, request, pin):
+        key = f"pin_fails:{_client_ip(request)}"
+        if cache.get(key, 0) >= MAX_FAILS:
+            return JsonResponse(
+                {"ok": False, "error": "Juda ko'p xato urinish. Birozdan keyin urinib ko'ring."},
+                status=429,
+            )
+        student = Student.objects.filter(pin=pin, is_active=True).first()
+        if not student:
+            cache.add(key, 0, LOCK_SECONDS)
+            try:
+                cache.incr(key)
+            except ValueError:
+                cache.set(key, 1, LOCK_SECONDS)
+            return JsonResponse({"ok": False, "error": "PIN topilmadi"})
+        # Muvaffaqiyatli urinishda hisoblagich o'chirilmaydi (limitni aylanib o'tishning oldini oladi)
+        return self.mark(student)
+
+    def check_face(self, request, desc, liveness=None, teacher_only=False, strict=False):
+        if not _valid_descriptor(desc):
+            return JsonResponse({"ok": False, "error": "Yuz aniqlanmadi"})
+
+        live_ok, live_err = _verify_liveness(liveness, strict=strict)
+        if not live_ok:
+            return JsonResponse({"ok": False, "spoof": True, "error": live_err})
+
+        candidates = _load_face_candidates(
+            students_qs=Student.objects.none() if teacher_only else None,
+            include_teachers=True,
+        )
+        if not candidates:
+            return JsonResponse({"ok": False, "error": "Tanilmadi"})
+
+        kind, obj, best_d, second_d, limit = _match_face(desc, candidates)
+        if kind == "teacher":
+            return self.login_teacher(request, obj)
+        if kind == "student":
+            return self.mark(obj)
+
+        resp = {"ok": False, "error": "Tanilmadi"}
+        if settings.DEBUG:  # faqat DEBUG=True da sabab ko'rinadi
+            resp["debug"] = (
+                f"masofa={best_d:.2f}, chegara={limit}, "
+                f"ikkinchi={second_d:.2f}, nomzodlar={len(candidates)}"
+            )
+        return JsonResponse(resp)
+
+    def check_batch(self, request, items, strict=False):
+        """Bir nechta yuzni bir so'rovda tekshirish (100+ talaba uchun video oqimi)."""
+        if len(items) > MAX_BATCH_FACES:
+            items = items[:MAX_BATCH_FACES]
+
+        candidates = _load_face_candidates(include_teachers=True)
+        results = []
+        seen_students = {}
+
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict):
+                results.append({"index": idx, "ok": False, "error": "Noto'g'ri element"})
+                continue
+
+            track_id = item.get("track_id")
+            desc = item.get("descriptor")
+            if not _valid_descriptor(desc):
+                results.append({"index": idx, "track_id": track_id, "ok": False, "error": "Yuz aniqlanmadi"})
+                continue
+
+            live_ok, live_err = _verify_liveness(item.get("liveness"), strict=strict)
+            if not live_ok:
+                results.append({
+                    "index": idx,
+                    "track_id": track_id,
+                    "ok": False,
+                    "spoof": True,
+                    "error": live_err,
+                })
+                continue
+
+            kind, obj, best_d, second_d, limit = _match_face(desc, candidates)
+            if kind is None:
+                resp = {"index": idx, "track_id": track_id, "ok": False, "error": "Tanilmadi"}
+                if settings.DEBUG:
+                    resp["debug"] = f"masofa={best_d:.2f}, ikkinchi={second_d:.2f}"
+                results.append(resp)
+                continue
+
+            if kind == "teacher":
+                teacher_redirect = None
+                if not seen_students:
+                    login(request, obj.user, backend="django.contrib.auth.backends.ModelBackend")
+                    request.session.set_expiry(TEACHER_SESSION_SECONDS)
+                    teacher_redirect = f"{reverse('profile')}?date={timezone.localdate():%Y-%m-%d}"
+                results.append({
+                    "index": idx,
+                    "track_id": track_id,
+                    "ok": True,
+                    "teacher": True,
+                    "name": obj.full_name,
+                    **({"redirect": teacher_redirect} if teacher_redirect else {}),
+                })
+                continue
+
+            if obj.pk in seen_students:
+                prev = dict(seen_students[obj.pk])
+                prev.update({"index": idx, "track_id": track_id})
+                results.append(prev)
+                continue
+
+            res = mark_attendance(obj)
+            res.update({"index": idx, "track_id": track_id, "student_id": obj.pk})
+            seen_students[obj.pk] = res
+            results.append(res)
+
+        return JsonResponse({"ok": True, "results": results})
+
+    def _face_rate_limited(self, request):
+        key = f"face_rl:{_client_ip(request)}"
+        cache.add(key, 0, FACE_RATE_WINDOW)
+        try:
+            count = cache.incr(key)
+        except ValueError:
+            cache.set(key, 1, FACE_RATE_WINDOW)
+            count = 1
+        return count > FACE_RATE_LIMIT
+
+    def post(self, request, *args, **kwargs):
+        try:
+            data = json.loads(request.body or "{}")
+        except json.JSONDecodeError:
+            return JsonResponse({"ok": False, "error": "Noto'g'ri so'rov"}, status=400)
+        if not isinstance(data, dict):
+            return JsonResponse({"ok": False, "error": "Noto'g'ri so'rov"}, status=400)
+
+        pin = str(data.get("pin") or "").strip()
+        if pin:
+            return self.check_pin(request, pin)
+
+        if self._face_rate_limited(request):
+            return JsonResponse(
+                {"ok": False, "error": "So'rovlar juda ko'p. Birozdan keyin urinib ko'ring."},
+                status=429,
+            )
+
+        strict = bool(data.get("strict"))
+        items = data.get("items")
+        if isinstance(items, list):
+            return self.check_batch(request, items, strict=strict)
+
+        return self.check_face(
+            request,
+            data.get("descriptor"),
+            liveness=data.get("liveness"),
+            teacher_only=bool(data.get("teacher_only")),
+            strict=strict,
+        )
+
+
+# ---------- ustoz/admin uchun video davomat (kamera + video fayl) ----------
+
+class VideoAttendanceView(StaffOrTeacherMixin, TemplateView):
+    template_name = "davomat/video_attendance.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["groups"] = self.get_groups()
+        context["group_id"] = self.get_group_id()
+        context["today"] = timezone.localdate()
+        return context
+
+
+class VideoAttendanceBatchView(StaffOrTeacherMixin, View):
+    """Ustoz/admin kameradan yoki yuklangan videodan bir vaqtda 100+ talabani belgilaydi."""
+    http_method_names = ["post"]
+
+    def post(self, request, *args, **kwargs):
+        try:
+            data = json.loads(request.body or "{}")
+        except json.JSONDecodeError:
+            return JsonResponse({"ok": False, "error": "Noto'g'ri so'rov"}, status=400)
+        if not isinstance(data, dict):
+            return JsonResponse({"ok": False, "error": "Noto'g'ri so'rov"}, status=400)
+
+        items = data.get("items")
+        if not isinstance(items, list) or not items:
+            return JsonResponse({"ok": False, "error": "Yuzlar ro'yxati bo'sh"}, status=400)
+        if len(items) > MAX_VIDEO_BATCH_FACES:
+            items = items[:MAX_VIDEO_BATCH_FACES]
+
+        source = data.get("source") if data.get("source") in ("camera", "video_file") else "camera"
+        strict = bool(data.get("strict"))
+
+        students_qs = self.get_students()
+        raw_gid = str(data.get("group_id") or "")
+        if raw_gid.isdigit():
+            if not self.get_groups().filter(pk=int(raw_gid)).exists():
+                return JsonResponse({"ok": False, "error": "Guruhga ruxsat yo'q"}, status=403)
+            students_qs = students_qs.filter(group_id=int(raw_gid))
+
+        candidates = _load_face_candidates(students_qs=students_qs, include_teachers=False)
+        if not candidates:
+            return JsonResponse({
+                "ok": False,
+                "error": "Yuzi kiritilgan talabalar topilmadi (avval guruh va talaba yuzini kiriting).",
+            })
+
+        results = []
+        seen_students = {}
+        summary = {"matched": 0, "marked_new": 0, "already": 0, "spoof": 0, "unknown": 0, "failed": 0}
+
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+            track_id = item.get("track_id")
+            desc = item.get("descriptor")
+            if not _valid_descriptor(desc):
+                summary["unknown"] += 1
+                results.append({"index": idx, "track_id": track_id, "ok": False, "error": "Yuz noto'g'ri"})
+                continue
+
+            liveness = item.get("liveness")
+            if source == "camera":
+                live_ok, live_err = _verify_liveness(liveness, strict=strict)
+                if not live_ok:
+                    summary["spoof"] += 1
+                    results.append({
+                        "index": idx, "track_id": track_id, "ok": False, "spoof": True, "error": live_err
+                    })
+                    continue
+            else:
+                frames = liveness.get("frames", 0) if isinstance(liveness, dict) else 0
+                if not isinstance(frames, int) or isinstance(frames, bool) or frames < 2:
+                    summary["unknown"] += 1
+                    results.append({
+                        "index": idx, "track_id": track_id, "ok": False,
+                        "error": "Videoda yuz kamida 2 kadrda ko'rinishi kerak",
+                    })
+                    continue
+
+            kind, obj, best_d, second_d, _ = _match_face(desc, candidates)
+            if kind != "student":
+                summary["unknown"] += 1
+                results.append({"index": idx, "track_id": track_id, "ok": False, "error": "Tanilmadi"})
+                continue
+
+            if obj.pk in seen_students:
+                prev = dict(seen_students[obj.pk])
+                prev.update({"index": idx, "track_id": track_id})
+                results.append(prev)
+                continue
+            summary["matched"] += 1
+
+            res = mark_attendance(obj)
+            res.update({"index": idx, "track_id": track_id, "student_id": obj.pk})
+            seen_students[obj.pk] = res
+            if res.get("ok"):
+                if res.get("already"):
+                    summary["already"] += 1
+                else:
+                    summary["marked_new"] += 1
+            else:
+                summary["failed"] += 1
+            results.append(res)
+
+        return JsonResponse({"ok": True, "results": results, "summary": summary})
+
+
+# ---------- yuz kiritish (admin/staff va ustoz o'z o'quvchisi uchun) ----------
+
+class EnrollPageView(StaffOrTeacherMixin, TemplateView):
+    template_name = "davomat/enroll.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["student"] = get_object_or_404(
+            self.get_students(), pk=self.kwargs["student_id"]
+        )
+        return context
+
+
+class SaveFaceView(StaffOrTeacherMixin, View):
+    http_method_names = ["post"]
+
+    def post(self, request, student_id):
+        student = get_object_or_404(self.get_students(), pk=student_id)
+
+        try:
+            descriptor = json.loads(request.POST.get("descriptor", ""))
+        except json.JSONDecodeError:
+            descriptor = None
+
+        if not _valid_descriptor(descriptor):
+            return JsonResponse({"ok": False, "error": "Yuz ma'lumoti noto'g'ri"}, status=400)
+
+        photo = request.FILES.get("photo")
+        if photo:
+            if photo.size > MAX_PHOTO_SIZE:
+                return JsonResponse({"ok": False, "error": "Rasm 5 MB dan katta"}, status=400)
+            if not photo.content_type.startswith("image/") or not _is_real_image(photo):
+                return JsonResponse({"ok": False, "error": "Faqat rasm yuklang"}, status=400)
+            if student.photo:
+                student.photo.delete(save=False)
+            student.photo.save(f"student_{student.id}.jpg", photo, save=False)
+
+        student.face = descriptor
+        student.save(update_fields=["face", "photo"])
+        return JsonResponse({"ok": True})
+
+
+def _teacher_target(request, teacher_id):
+    """Ustoz faqat o'zining yuzini kirita oladi; admin/staff istalgan ustozniki."""
+    if is_teacher(request.user):
+        own = request.user.teacher_profile
+        if own.pk != teacher_id:
+            raise Http404
+        return own
+    return get_object_or_404(Teacher, pk=teacher_id)
+
+
+class TeacherEnrollPageView(StaffOrTeacherMixin, TemplateView):
+    template_name = "davomat/enroll_teacher.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["teacher"] = _teacher_target(self.request, self.kwargs["teacher_id"])
+        return context
+
+
+class SaveTeacherFaceView(StaffOrTeacherMixin, View):
+    http_method_names = ["post"]
+
+    def post(self, request, teacher_id):
+        teacher = _teacher_target(request, teacher_id)
+        try:
+            descriptor = json.loads(request.POST.get("descriptor", ""))
+        except json.JSONDecodeError:
+            descriptor = None
+        if not _valid_descriptor(descriptor):
+            return JsonResponse({"ok": False, "error": "Yuz ma'lumoti noto'g'ri"}, status=400)
+        teacher.face = descriptor
+        teacher.save(update_fields=["face"])
+        return JsonResponse({"ok": True})
+
+
+class FaceLoginPageView(TemplateView):
+    """Ustoz yuzini kameraga tutib profiliga kiradi (so'rov /checkin/ ga ketadi)."""
+    template_name = "davomat/face_login.html"
+
+
+# ---------- ustoz profili: har kun alohida ----------
+
+class TeacherProfileView(TeacherOnlyMixin, DayMixin, TemplateView):
+    template_name = "davomat/profile.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        teacher = self.request.user.teacher_profile
+        groups = list(self.get_groups())
+        today = timezone.localdate()
+
+        # ustozning dars jadvali (faol semestrlar bo'yicha)
+        schedule_qs = (
+            DarsJadvali.objects.filter(semester__is_active=True)
+            .filter(Q(teacher=teacher) | Q(teacher__isnull=True, group__teacher=teacher))
+            .select_related("semester", "group")
+        )
+        context["schedule"] = schedule_qs.order_by("semester", "weekday", "start_time")
+
+        # tanlangan kun (?date=), tanlanmasa bugun: shu kunga tushadigan darslar
+        sched_day = self.get_day()
+        day_qs = schedule_qs.filter(
+            weekday=sched_day.weekday(),
+            semester__start_date__lte=sched_day,
+            semester__end_date__gte=sched_day,
+        )
+        sched_group = self.get_group_id()
+        if sched_group:
+            day_qs = day_qs.filter(group_id=sched_group)
+
+        def day_url(d):
+            params = {"date": f"{d:%Y-%m-%d}"}
+            if sched_group:
+                params["group"] = sched_group
+            return "?" + urlencode(params)
+
+        context.update({
+            "day_schedule": day_qs.order_by("start_time"),
+            "sched_day": sched_day,
+            "sched_weekday": dict(DarsJadvali.WEEKDAYS)[sched_day.weekday()],
+            "sched_in_semester": Semestr.objects.filter(
+                is_active=True, start_date__lte=sched_day, end_date__gte=sched_day
+            ).exists(),
+            "sched_prev": day_url(sched_day - timedelta(days=1)),
+            "sched_next": day_url(sched_day + timedelta(days=1)),
+            "sched_today": day_url(today),
+        })
+
+        context["semesters"] = Semestr.objects.filter(is_active=True)
+        context["weekdays"] = DarsJadvali.WEEKDAYS
+        context["turlar"] = DarsJadvali.TURLAR
+
+        # get_group_id() faqat ustozning o'z guruhini qaytaradi
+        students_qs = self.get_group_students()
+        group_id = self.get_group_id()
+
+        # Sana tanlanmasa kunlik ro'yxatlar umuman ko'rsatilmaydi
+        if not self.get_one_day():
+            context.update({
+                "teacher": teacher,
+                "groups": groups,
+                "group_id": group_id,
+                "blocks": [],
+                "one_day": None,
+                "next_limit": 0,
+                "has_today": False,
+                "has_more": False,
+            })
+            return context
+
+        students = list(students_qs.select_related("group").order_by("full_name"))
+
+        one_day = self.get_one_day()
+        try:
+            limit = min(max(int(self.request.GET.get("limit", 14)), 1), 120)
+        except ValueError:
+            limit = 14
+
+        if one_day:
+            days = [one_day]
+        else:
+            # davomat yozilgan kunlar (dars kunlari) + bugun
+            lesson_days = (
+                Attendance.objects.filter(student__in=students_qs)
+                .values_list("date", flat=True)
+                .distinct()
+                .order_by("-date")[:limit]
+            )
+            days = sorted(set(lesson_days) | {today}, reverse=True)[:limit]
+
+        records = (
+            Attendance.objects.filter(date__in=days, student__in=students_qs)
+            .select_related("student", "student__group")
+            .order_by("checked_at")
+        )
+        by_day = defaultdict(list)
+        seen = set()
+        for a in records:
+            if (a.date, a.student_id) in seen:
+                continue
+            seen.add((a.date, a.student_id))
+            by_day[a.date].append(a)
+
+        lessons = self.get_lessons_for_days(days, teacher, group_id)
+        lessons_by_day = defaultdict(list)
+        for l in lessons:
+            lessons_by_day[l.date].append(l)
+
+        blocks = []
+        for d in days:
+            came = by_day.get(d, [])
+            came_ids = {a.student_id for a in came}
+            absent = [s for s in students if s.id not in came_ids]
+            blocks.append({
+                "date": d,
+                "came": came,
+                "absent": absent,
+                "lessons": lessons_by_day.get(d, []),
+            })
+
+        context.update({
+            "teacher": teacher,
+            "groups": groups,
+            "group_id": group_id,
+            "blocks": blocks,
+            "one_day": one_day,
+            "next_limit": limit + 14,
+            "has_today": today in days,
+            "has_more": not one_day and len(days) >= limit,
+        })
+        return context
+
+    @staticmethod
+    def get_lessons_for_days(days, teacher, group_id):
+        qs = Dars.objects.filter(date__in=days, group__teacher=teacher).select_related(
+            "group", "teacher"
+        )
+        if group_id:
+            qs = qs.filter(group_id=group_id)
+        return qs
+
+class TeacherSelfEditView(TeacherOnlyMixin, View):
+    """Ustoz o'z ismi, telefoni va rasmini o'zgartiradi."""
+    http_method_names = ["post"]
+
+    def post(self, request):
+        t = request.user.teacher_profile
+        name = request.POST.get("full_name", "").strip()
+        if name:
+            t.full_name = name[:200]
+        t.phone = request.POST.get("phone", t.phone).strip()[:20]
+        photo = request.FILES.get("photo")
+        if photo:
+            if (
+                photo.size <= MAX_PHOTO_SIZE
+                and photo.content_type.startswith("image/")
+                and _is_real_image(photo)
+            ):
+                t.photo = photo
+            else:
+                messages.error(request, "Rasm noto'g'ri yoki 5 MB dan katta.")
+        t.save()
+        messages.success(request, "Profil yangilandi.")
+        return redirect("profile")
+
+
+def _profile_url(lesson):
+    return f"{reverse('profile')}?date={lesson.date:%Y-%m-%d}&group={lesson.group_id}"
+
+
+class LessonSaveView(TeacherOnlyMixin, View):
+    """Dars mavzusini yozish. Jadvaldagi paraga (vaqti bilan) bog'lanadi.
+    Forma: lesson_id (mavjud dars) YOKI group_id + date."""
+    http_method_names = ["post"]
+
+    def post(self, request):
+        teacher = request.user.teacher_profile
+        topic = request.POST.get("topic", "").strip()
+        lesson_id = request.POST.get("lesson_id", "")
+        group_id = request.POST.get("group_id", "")
+        raw_date = request.POST.get("date", "")
+        try:
+            day = parse_date(raw_date) if raw_date else timezone.localdate()
+        except ValueError:
+            day = None
+
+        if not topic or not day or not (lesson_id.isdigit() or group_id.isdigit()):
+            messages.error(request, "Guruh, sana va mavzuni to'g'ri to'ldiring.")
+            return redirect("profile")
+
+        if lesson_id.isdigit():
+            lesson = get_object_or_404(Dars, pk=lesson_id, group__teacher=teacher)
+        else:
+            group = get_object_or_404(Guruh, pk=group_id, teacher=teacher)
+            slot = pick_slot(group, day, timezone.now())
+            if slot:
+                lesson = get_or_create_lesson(slot, day)
+            else:  # jadvalda yo'q kun: vaqtsiz dars
+                lesson = (
+                    Dars.objects.filter(group=group, date=day, start_time__isnull=True).first()
+                    or Dars.objects.create(group=group, date=day, teacher=teacher)
+                )
+
+        lesson.topic = topic[:255]
+        lesson.teacher = teacher
+        lesson.save(update_fields=["topic", "teacher"])
+        messages.success(request, "Dars mavzusi saqlandi.")
+        # sana bilan qaytamiz, aks holda profil sahifasi bo'sh ko'rinadi
+        return redirect(_profile_url(lesson))
+
+
+class ScheduleCreateView(TeacherOnlyMixin, View):
+    """Ustoz o'z guruhi uchun haftalik dars jadvaliga qator qo'shadi."""
+    http_method_names = ["post"]
+
+    def post(self, request):
+        teacher = request.user.teacher_profile
+        p = request.POST
+        try:
+            slot = DarsJadvali(
+                semester=get_object_or_404(Semestr, pk=int(p.get("semester", "")), is_active=True),
+                group=get_object_or_404(Guruh, pk=int(p.get("group", "")), teacher=teacher),
+                teacher=teacher,
+                weekday=int(p.get("weekday", "")),
+                start_time=parse_time(p.get("start_time", "")),
+                end_time=parse_time(p.get("end_time", "")),
+                subject=p.get("subject", "").strip()[:150],
+                room=p.get("room", "").strip()[:50],
+                tur=p.get("tur", "amaliy"),
+            )
+            if slot.weekday not in range(7) or slot.tur not in dict(DarsJadvali.TURLAR):
+                raise ValueError
+            if not (slot.start_time and slot.end_time):
+                raise ValueError
+            slot.full_clean()
+            slot.save()
+            messages.success(request, "Dars jadvalga qo'shildi.")
+        except ValidationError as e:
+            messages.error(request, " ".join(e.messages))
+        except (ValueError, TypeError):
+            messages.error(request, "Semestr, guruh, hafta kuni va vaqtni to'g'ri to'ldiring.")
+        return redirect("profile")
+
+
+class ScheduleDeleteView(TeacherOnlyMixin, View):
+    http_method_names = ["post"]
+
+    def post(self, request, pk):
+        teacher = request.user.teacher_profile
+        slot = get_object_or_404(
+            DarsJadvali.objects.filter(Q(teacher=teacher) | Q(group__teacher=teacher)), pk=pk
+        )
+        slot.delete()
+        messages.success(request, "Jadvaldan o'chirildi.")
+        return redirect("profile")
+
+
+class LessonDeleteView(TeacherOnlyMixin, View):
+    http_method_names = ["post"]
+
+    def post(self, request, pk):
+        lesson = get_object_or_404(Dars, pk=pk, group__teacher=request.user.teacher_profile)
+        if lesson.finalized_at or lesson.attendances.exists():
+            messages.error(request, "Davomat yozilgan yoki yakunlangan darsni o'chirib bo'lmaydi.")
+        else:
+            lesson.delete()
+            messages.success(request, "Dars o'chirildi.")
+        return redirect(_profile_url(lesson))
+
+
+# ---------- ustoz o'z guruhlari va o'quvchilarini boshqaradi ----------
+
+class GroupsView(TeacherOnlyMixin, TemplateView):
+    template_name = "davomat/groups.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        teacher = self.request.user.teacher_profile
+        context["groups"] = teacher.groups.prefetch_related("students")
+        # hech qaysi guruhga kirmagan (o'zi qo'shgan yoki admin qo'shgan) talabalar
+        context["free_students"] = Student.objects.filter(
+            is_active=True, group__isnull=True
+        ).filter(
+            Q(created_by=teacher) | Q(created_by__isnull=True)
+        ).order_by("full_name")
+        return context
+
+
+class GroupCreateView(TeacherOnlyMixin, View):
+    http_method_names = ["post"]
+
+    def post(self, request):
+        teacher = request.user.teacher_profile
+        name = request.POST.get("name", "").strip()[:100]
+        if not name:
+            messages.error(request, "Guruh nomini yozing.")
+        elif teacher.groups.filter(name__iexact=name).exists():
+            messages.error(request, "Bunday guruh sizda allaqachon bor.")
+        else:
+            Guruh.objects.create(name=name, teacher=teacher)
+            messages.success(request, f"«{name}» guruhi yaratildi.")
+
+        # profil sahifasidan yuborilgan bo'lsa, profilga qaytamiz
+        if request.POST.get("next") == "profile":
+            return redirect(f"{reverse('profile')}?date={timezone.localdate():%Y-%m-%d}")
+        return redirect("groups")
+
+
+class GroupRenameView(TeacherOnlyMixin, View):
+    http_method_names = ["post"]
+
+    def post(self, request, pk):
+        teacher = request.user.teacher_profile
+        group = get_object_or_404(Guruh, pk=pk, teacher=teacher)
+        name = request.POST.get("name", "").strip()[:100]
+        if not name:
+            messages.error(request, "Guruh nomini yozing.")
+        elif teacher.groups.filter(name__iexact=name).exclude(pk=group.pk).exists():
+            messages.error(request, "Bunday guruh sizda allaqachon bor.")
+        else:
+            group.name = name
+            group.save(update_fields=["name"])
+            messages.success(request, "Guruh nomi o'zgartirildi.")
+        return redirect("groups")
+
+
+class GroupDeleteView(TeacherOnlyMixin, View):
+    http_method_names = ["post"]
+
+    def post(self, request, pk):
+        group = get_object_or_404(Guruh, pk=pk, teacher=request.user.teacher_profile)
+        if group.lessons.filter(finalized_at__isnull=False).exists():
+            messages.error(request, "Dars tarixi (qotirilgan davomat) bor guruhni o'chirib bo'lmaydi.")
+            return redirect("groups")
+        name = group.name
+        group.delete()  # o'quvchilar o'chmaydi (guruhsiz qoladi); guruh darslari o'chadi
+        messages.success(request, f"«{name}» guruhi o'chirildi.")
+        return redirect("groups")
+
+
+class StudentCreateView(TeacherOnlyMixin, View):
+    http_method_names = ["post"]
+
+    def post(self, request):
+        teacher = request.user.teacher_profile
+        full_name = request.POST.get("full_name", "").strip()[:200]
+        group_id = request.POST.get("group_id", "")
+        if not full_name or not group_id.isdigit():
+            messages.error(request, "F.I.SH. va guruhni tanlang.")
+            return redirect("groups")
+        group = get_object_or_404(Guruh, pk=group_id, teacher=teacher)
+        student = Student.objects.create(
+            full_name=full_name, group=group, pin=generate_pin(), created_by=teacher
+        )
+        messages.success(request, f"{student.full_name} qo'shildi. PIN: {student.pin}")
+        return redirect("enroll", student_id=student.id)  # darhol yuzini kiritish
+
+
+class StudentUpdateView(TeacherOnlyMixin, View):
+    http_method_names = ["post"]
+
+    def post(self, request, pk):
+        teacher = request.user.teacher_profile
+        student = get_object_or_404(Student, pk=pk, group__teacher=teacher)
+        full_name = request.POST.get("full_name", "").strip()[:200]
+        group_id = request.POST.get("group_id", "")
+        if full_name:
+            student.full_name = full_name
+        if group_id.isdigit():
+            student.group = get_object_or_404(Guruh, pk=group_id, teacher=teacher)
+        if request.POST.get("new_pin"):
+            student.pin = generate_pin()
+            messages.info(request, f"Yangi PIN: {student.pin}")
+        student.save()
+        messages.success(request, "O'quvchi ma'lumoti saqlandi.")
+        return redirect("groups")
+
+
+class StudentDeleteView(TeacherOnlyMixin, View):
+    http_method_names = ["post"]
+
+    def post(self, request, pk):
+        student = get_object_or_404(Student, pk=pk, group__teacher=request.user.teacher_profile)
+        name = student.full_name
+        student.delete()  # davomat tarixi ham o'chadi
+        messages.success(request, f"{name} o'chirildi.")
+        return redirect("groups")
+
+
+class StudentAssignView(TeacherOnlyMixin, View):
+    http_method_names = ["post"]
+
+    def post(self, request):
+        teacher = request.user.teacher_profile
+        student_id = request.POST.get("student_id", "")
+        group_id = request.POST.get("group_id", "")
+
+        if not student_id.isdigit():
+            return redirect("groups")
+        student = get_object_or_404(
+            Student.objects.select_related("group"), pk=student_id, is_active=True
+        )
+
+        # faqat o'z guruhidagi yoki o'zi/admin qo'shgan guruhsiz talabani o'tkazish mumkin
+        if student.group_id and student.group.teacher_id != teacher.id:
+            messages.error(request, "Bu talaba boshqa ustozning guruhida.")
+            return redirect("groups")
+        if not student.group_id and student.created_by_id and student.created_by_id != teacher.id:
+            messages.error(request, "Bu talaba boshqa ustozga tegishli.")
+            return redirect("groups")
+
+        if group_id == "":
+            student.group = None
+        elif group_id.isdigit():
+            student.group = get_object_or_404(Guruh, pk=group_id, teacher=teacher)
+        else:
+            return redirect("groups")
+
+        student.save(update_fields=["group"])
+        messages.success(request, f"{student.full_name} saqlandi.")
+        return redirect("groups")
+
+
+class ExcuseToggleView(TeacherOnlyMixin, View):
+    """Ustoz o'z o'quvchisini shu kun uchun sababli deb belgilaydi / bekor qiladi."""
+    http_method_names = ["post"]
+
+    def post(self, request, pk):
+        teacher = request.user.teacher_profile
+        student = get_object_or_404(
+            Student, pk=pk, is_active=True, group__teacher=teacher
+        )
+        day = parse_date(request.POST.get("date", "") or "") or timezone.localdate()
+
+        if Attendance.objects.filter(student=student, date=day).exists():
+            messages.error(request, f"{student.full_name} shu kuni davomatdan o'tgan.")
+        else:
+            obj, created = Sababli.objects.get_or_create(
+                student=student, date=day, defaults={"marked_by": request.user}
+            )
+            if created:
+                messages.success(request, f"{student.full_name} sababli deb belgilandi.")
+            else:
+                obj.delete()
+                messages.info(
+                    request, f"{student.full_name} uchun sababli belgisi olib tashlandi."
+                )
+
+        return redirect(
+            f"{reverse('absent_list')}?date={day:%Y-%m-%d}&group={student.group_id}"
+        )
+
+
+# ---------- bitta kun: o'tganlar / o'tmaganlar / tablo ----------
+
+class PresentListView(StaffOrTeacherMixin, DayMixin, TemplateView):
+    template_name = "davomat/present.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        day = self.get_day()
+        context["day"] = day
+        context["groups"] = self.get_groups()
+        context["group_id"] = self.get_group_id()
+        # guruh tanlansa xulosada faqat shu guruh, tanlanmasa hammasi
+        context["group_rows"] = self.get_group_rows(day, only_selected=True)
+        context["lessons"] = self.get_lessons(day)
+        # guruh tanlanmasa hamma o'quvchilar, tanlansa faqat shu guruh
+        students = self.get_group_students()
+        came = (
+            Attendance.objects.filter(date=day, student__in=students)
+            .select_related(
+                "student", "student__group", "student__group__teacher",
+                "student__created_by", "lesson",
+            )
+            .order_by("checked_at")
+        )
+        context["came"] = came
+        # sababli deb belgilanganlar (o'zi kelib o'tgan bo'lsa, ikki marta chiqmaydi)
+        context["excused"] = (
+            Sababli.objects.filter(date=day, student__in=students)
+            .exclude(student_id__in=came.values_list("student_id", flat=True))
+            .select_related("student", "student__group", "student__group__teacher")
+            .order_by("student__full_name")
+        )
+        return context
+
+
+class AbsentListView(StaffOrTeacherMixin, DayMixin, TemplateView):
+    template_name = "davomat/absent.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        day = self.get_day()
+        students = self.get_group_students()
+        came_ids = Attendance.objects.filter(date=day).values_list("student_id", flat=True)
+        excused_ids = set(
+            Sababli.objects.filter(date=day, student__in=students)
+            .values_list("student_id", flat=True)
+        )
+        context["day"] = day
+        context["groups"] = self.get_groups()
+        context["group_id"] = self.get_group_id()
+        context["group_rows"] = self.get_group_rows(day)
+        context["group_total"] = students.count()
+        context["lessons"] = self.get_lessons(day)
+        context["excused_ids"] = excused_ids
+        context["excused_count"] = len(excused_ids)
+        context["absent"] = (
+            students.exclude(id__in=came_ids).select_related(
+                "group", "group__teacher", "created_by"
+            )
+        )
+        return context
+
+
+class BoardView(StaffOrTeacherMixin, DayMixin, TemplateView):
+    template_name = "davomat/board.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        day = self.get_day()
+        students = self.get_group_students()
+        came = (
+            Attendance.objects.filter(date=day, student__in=students)
+            .select_related(
+                "student", "student__group", "student__group__teacher", "student__created_by"
+            )
+            .order_by("-checked_at")
+        )
+        came_ids = came.values_list("student_id", flat=True)
+        excused_ids = set(
+            Sababli.objects.filter(date=day, student__in=students)
+            .values_list("student_id", flat=True)
+        )
+        excused = (
+            Sababli.objects.filter(date=day, student__in=students)
+            .exclude(student_id__in=came_ids)
+            .select_related("student", "student__group", "student__group__teacher")
+            .order_by("student__full_name")
+        )
+        # absent = sababsiz o'tmaganlar (sabablilar alohida ro'yxatda)
+        absent = (
+            students.exclude(id__in=came_ids)
+            .exclude(id__in=excused_ids)
+            .select_related("group", "group__teacher", "created_by")
+        )
+
+        context.update({
+            "day": day,
+            "is_today": day == timezone.localdate(),
+            "groups": self.get_groups(),
+            "group_id": self.get_group_id(),
+            "group_rows": self.get_group_rows(day),
+            "lessons": self.get_lessons(day),
+            "came": came,
+            "absent": absent,
+            "excused": excused,
+            "came_count": came.count(),
+            "excused_count": excused.count(),
+            "absent_count": absent.count(),
+        })
+        return context
+
+
+class ReportView(StaffOrTeacherMixin, View):
+    # eski manzil buzilmasligi uchun yo'naltiradi
+    def get(self, request, *args, **kwargs):
+        if is_teacher(request.user):
+            return redirect("profile")
+        return redirect("present_list")
+
+
+# ---------- PDF umumiy yordamchilar ----------
+
+WEEKDAYS = ["Du", "Se", "Ch", "Pa", "Ju", "Sh", "Ya"]
+_FONTS = None
+
+# fonts/ papkasida Font-Regular.ttf va Font-Bold.ttf bo'lmasa, tizimdagi shriftlar qidiriladi
+_SYSTEM_FONTS = [
+    ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+    ("/System/Library/Fonts/Supplemental/Arial.ttf",
+     "/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
+    ("C:/Windows/Fonts/arial.ttf", "C:/Windows/Fonts/arialbd.ttf"),
+]
+
+
+def _pdf_fonts():
+    """Shriftlarni bir marta ro'yxatdan o'tkazadi. Kirill va o'zbekcha belgilar (oʻ, gʻ)
+    chiqishi uchun TTF shrift kerak; topilmasa Helvetica ishlatiladi."""
+    global _FONTS
+    if _FONTS:
+        return _FONTS
+    candidates = [(
+        Path(settings.BASE_DIR) / "fonts" / "Font-Regular.ttf",
+        Path(settings.BASE_DIR) / "fonts" / "Font-Bold.ttf",
+    )] + [(Path(r), Path(b)) for r, b in _SYSTEM_FONTS]
+    for regular, bold in candidates:
+        if regular.exists() and bold.exists():
+            pdfmetrics.registerFont(TTFont("AppFont", str(regular)))
+            pdfmetrics.registerFont(TTFont("AppFont-Bold", str(bold)))
+            _FONTS = ("AppFont", "AppFont-Bold")
+            return _FONTS
+    _FONTS = ("Helvetica", "Helvetica-Bold")
+    return _FONTS
+
+
+def _hhmm(dt):
+    """Kelgan vaqt (datetime) -> mahalliy (Toshkent) soat:daqiqa."""
+    return timezone.localtime(dt).strftime("%H:%M")
+
+
+def _pdf_styles():
+    font, font_bold = _pdf_fonts()
+    return {
+        "font": font,
+        "bold": font_bold,
+        "small": ParagraphStyle("small", fontName=font, fontSize=8, leading=10),
+        "title": ParagraphStyle("title", fontName=font_bold, fontSize=14, leading=18),
+        "info": ParagraphStyle("info", fontName=font, fontSize=10, leading=14),
+    }
+
+
+def _base_table_style(st):
+    return [
+        ("FONTNAME", (0, 0), (-1, -1), st["font"]),
+        ("FONTNAME", (0, 0), (-1, 0), st["bold"]),
+        ("FONTSIZE", (0, 0), (-1, -1), 8),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e8eef7")),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#999999")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+    ]
+
+
+def _footer_row_style(st, last):
+    return [
+        ("FONTNAME", (0, last), (-1, last), st["bold"]),
+        ("BACKGROUND", (0, last), (-1, last), colors.HexColor("#f2f2f2")),
+    ]
+
+
+def _pdf_response(title, filename, rows, styles, col_widths, info):
+    """Jadvalni yig'ib, A4 landshaft PDF qaytaradi."""
+    st = _pdf_styles()
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer, pagesize=landscape(A4),
+        leftMargin=12 * mm, rightMargin=12 * mm,
+        topMargin=12 * mm, bottomMargin=12 * mm,
+        title=title,
+    )
+    table = Table(rows, repeatRows=1, colWidths=col_widths, hAlign="LEFT")
+    table.setStyle(TableStyle(styles))
+    doc.build([
+        Paragraph(escape(title), st["title"]),
+        *[Paragraph(line, st["info"]) for line in info],
+        Spacer(1, 6 * mm),
+        table,
+    ])
+    response = HttpResponse(buffer.getvalue(), content_type="application/pdf")
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return response
+
+
+class PdfBaseView(StaffOrTeacherMixin, DayMixin, View):
+    """PDF'lar uchun umumiy: ruxsat doirasidagi o'quvchilar va guruh nomi."""
+
+    def scope(self):
+        students_qs = self.get_group_students()
+        group_name = "Barcha guruhlar"
+        gid = self.get_group_id()
+        if gid:
+            group = self.get_groups().filter(pk=gid).first()
+            if group:
+                group_name = group.name
+        return students_qs, group_name
+
+
+# ---------- kunlik PDF (o'tgan vaqti bilan) ----------
+
+class DailyPdfView(PdfBaseView):
+    """?date=YYYY-MM-DD (bo'lmasa bugun), ?group=<id>.
+    Har bir o'quvchi: davomatdan o'tgan vaqti, dars vaqti, holati (Keldi / Sababli / Kelmagan)."""
+
+    def get(self, request, *args, **kwargs):
+        day = self.get_day()
+        students_qs, group_name = self.scope()
+        students = list(
+            students_qs.select_related("group", "group__teacher")
+            .order_by("group__name", "full_name")
+        )
+        show_teachers = not is_teacher(request.user)
+
+        atts = defaultdict(list)
+        for a in (
+            Attendance.objects.filter(date=day, student__in=students_qs)
+            .select_related("lesson").order_by("checked_at")
+        ):
+            atts[a.student_id].append(a)
+        excused = set(
+            Sababli.objects.filter(date=day, student__in=students_qs)
+            .values_list("student_id", flat=True)
+        )
+
+        st = _pdf_styles()
+        header = ["T/r", "F.I.SH.", "Guruh"]
+        if show_teachers:
+            header.append("Ustoz")
+        header += ["Dars vaqti", "O'tgan vaqti", "Holati"]
+        last_col = len(header) - 1
+        rows = [header]
+        styles = _base_table_style(st) + [("ALIGN", (last_col - 2, 0), (-1, -1), "CENTER")]
+
+        n_came = n_exc = n_abs = 0
+        for n, s in enumerate(students, start=1):
+            lead = [
+                str(n),
+                Paragraph(escape(s.full_name), st["small"]),
+                Paragraph(escape(s.group.name) if s.group else "-", st["small"]),
+            ]
+            if show_teachers:
+                teacher = s.group.teacher.full_name if s.group and s.group.teacher else "-"
+                lead.append(Paragraph(escape(teacher), st["small"]))
+
+            items = atts.get(s.id)
+            if items:
+                n_came += 1
+                for i, a in enumerate(items):
+                    lesson = a.lesson
+                    if lesson and lesson.start_time and lesson.end_time:
+                        lesson_time = f"{lesson.start_time:%H:%M} - {lesson.end_time:%H:%M}"
+                    else:
+                        lesson_time = "-"
+                    rows.append((lead if i == 0 else [""] * len(lead)) + [
+                        lesson_time, _hhmm(a.checked_at), "Keldi",
+                    ])
+                    styles.append(("BACKGROUND", (last_col, len(rows) - 1), (last_col, len(rows) - 1),
+                                   colors.HexColor("#d9f2e0")))
+            elif s.id in excused:
+                n_exc += 1
+                rows.append(lead + ["-", "-", "Sababli"])
+                styles.append(("BACKGROUND", (last_col, len(rows) - 1), (last_col, len(rows) - 1),
+                               colors.HexColor("#fde7b0")))
+            else:
+                n_abs += 1
+                rows.append(lead + ["-", "-", "Kelmagan"])
+                styles.append(("TEXTCOLOR", (last_col, len(rows) - 1), (last_col, len(rows) - 1),
+                               colors.HexColor("#b42318")))
+
+        widths = [10 * mm, 70 * mm, 36 * mm]
+        if show_teachers:
+            widths.append(50 * mm)
+        widths += [32 * mm, 28 * mm, 28 * mm]
+
+        return _pdf_response(
+            title=f"Kunlik davomat {day:%d.%m.%Y}",
+            filename=f"kunlik_davomat_{day:%Y-%m-%d}.pdf",
+            rows=rows, styles=styles, col_widths=widths,
+            info=[
+                f"Sana: {day:%d.%m.%Y} &nbsp;|&nbsp; Guruh: {escape(group_name)} "
+                f"&nbsp;|&nbsp; O'quvchilar: {len(students)}",
+                f"O'tgan: {n_came} &nbsp;|&nbsp; Sababli: {n_exc} &nbsp;|&nbsp; Kelmagan: {n_abs}",
+            ],
+        )
+
+
+# ---------- haftalik PDF ----------
+
+class WeeklyPdfView(PdfBaseView):
+    """?date=YYYY-MM-DD (shu sana kirgan hafta), ?week=prev (o'tgan hafta), ?group=<id>.
+    Katakda davomatdan o'tgan vaqti (kunning birinchi davomati) ko'rsatiladi."""
+
+    def get(self, request, *args, **kwargs):
+        day = self.get_day()
+        if request.GET.get("week") == "prev":
+            day = day - timedelta(days=7)
+        monday = day - timedelta(days=day.weekday())
+        week = [monday + timedelta(days=i) for i in range(7)]
+
+        students_qs, group_name = self.scope()
+        students = list(
+            students_qs.select_related("group").order_by("group__name", "full_name")
+        )
+        group_of = {s.id: s.group_id for s in students}
+
+        came = {}                      # (o'quvchi, kun) -> "HH:MM"
+        came_days = defaultdict(set)   # o'quvchi -> kunlar
+        held = defaultdict(set)        # guruh -> dars o'tgan kunlar
+        for sid, d, checked_at in (
+            Attendance.objects.filter(date__in=week, student__in=students_qs)
+            .order_by("checked_at")
+            .values_list("student_id", "date", "checked_at")
+        ):
+            if (sid, d) in came:  # kunning birinchi davomati
+                continue
+            came[(sid, d)] = _hhmm(checked_at)
+            came_days[sid].add(d)
+            held[group_of.get(sid)].add(d)
+        for g_id, d, topic in Dars.objects.filter(
+            date__in=week, group__in=self.get_groups()
+        ).values_list("group_id", "date", "topic"):
+            if topic:
+                held[g_id].add(d)
+
+        excused = set(
+            Sababli.objects.filter(date__in=week, student__in=students_qs)
+            .values_list("student_id", "date")
+        )
+
+        st = _pdf_styles()
+        header = ["T/r", "F.I.SH.", "Guruh"] + [
+            f"{WEEKDAYS[i]}\n{d:%d.%m}" for i, d in enumerate(week)
+        ] + ["Jami"]
+        rows = [header]
+        styles = _base_table_style(st) + [("ALIGN", (3, 0), (-1, -1), "CENTER")]
+
+        day_totals = [0] * 7
+        for n, s in enumerate(students, start=1):
+            row = [
+                str(n),
+                Paragraph(escape(s.full_name), st["small"]),
+                Paragraph(escape(s.group.name) if s.group else "-", st["small"]),
+            ]
+            count = 0
+            for i, d in enumerate(week):
+                t = came.get((s.id, d))
+                cell = (3 + i, n)
+                if t:
+                    row.append(t)
+                    count += 1
+                    day_totals[i] += 1
+                    styles.append(("BACKGROUND", cell, cell, colors.HexColor("#d9f2e0")))
+                elif (s.id, d) in excused:
+                    row.append("Sababli")
+                    styles.append(("BACKGROUND", cell, cell, colors.HexColor("#fde7b0")))
+                    styles.append(("TEXTCOLOR", cell, cell, colors.HexColor("#8a5200")))
+                else:
+                    row.append("-")
+                    styles.append(("TEXTCOLOR", cell, cell, colors.HexColor("#b42318")))
+            total_days = len(held.get(s.group_id, set()) | came_days.get(s.id, set()))
+            row.append(f"{count}/{total_days}")
+            rows.append(row)
+
+        rows.append(["", "Kunlik jami o'tganlar", ""] + [str(x) for x in day_totals] + [""])
+        styles += _footer_row_style(st, len(rows) - 1)
+
+        return _pdf_response(
+            title=f"Haftalik davomat {monday:%d.%m.%Y}",
+            filename=f"haftalik_davomat_{monday:%Y-%m-%d}.pdf",
+            rows=rows, styles=styles,
+            col_widths=[10 * mm, 62 * mm, 32 * mm] + [20 * mm] * 7 + [16 * mm],
+            info=[
+                f"Hafta: {week[0]:%d.%m.%Y} - {week[-1]:%d.%m.%Y} &nbsp;|&nbsp; "
+                f"Guruh: {escape(group_name)} &nbsp;|&nbsp; O'quvchilar: {len(students)}",
+                '<font color="#12805c">Yashil</font> - davomatdan o\'tgan vaqti &nbsp;|&nbsp; '
+                '<font color="#8a5200">To\'q sariq</font> - sababli &nbsp;|&nbsp; '
+                '<font color="#b42318">-</font> - sababsiz o\'tmagan',
+            ],
+        )
+
+
+# ---------- semestr PDF ----------
+
+def semester_range(day, sem=None):
+    """(boshlanish, tugash, nom). Avval bazadagi Semestr (admin'da kiritilgan sanalar),
+    topilmasa: 1-semestr 1-sentyabr - 31-yanvar, 2-semestr 1-fevral - 30-iyun.
+    ?sem=1 yoki ?sem=2 bilan standart oraliqni qo'lda tanlash mumkin."""
+    if sem not in (1, 2):
+        db = (
+            Semestr.objects.filter(start_date__lte=day, end_date__gte=day)
+            .order_by("-is_active", "-start_date").first()
+        )
+        if db:
+            return db.start_date, db.end_date, db.name
+        sem = 1 if (day.month >= 9 or day.month == 1) else 2
+    if sem == 1:
+        year = day.year if day.month >= 9 else day.year - 1
+        return date(year, 9, 1), date(year + 1, 1, 31), "1-semestr"
+    year = day.year + 1 if day.month >= 9 else day.year
+    return date(year, 2, 1), date(year, 6, 30), "2-semestr"
+
+
+class SemesterPdfView(PdfBaseView):
+    """?date=YYYY-MM-DD (shu sana kirgan semestr), ?sem=1|2, ?group=<id>"""
+
+    def get(self, request, *args, **kwargs):
+        day = self.get_day()
+        try:
+            sem = int(request.GET.get("sem", 0))
+        except ValueError:
+            sem = 0
+        start, end, sem_name = semester_range(day, sem)
+
+        students_qs, group_name = self.scope()
+        students = list(
+            students_qs.select_related("group").order_by("group__name", "full_name")
+        )
+        group_of = {s.id: s.group_id for s in students}
+
+        # davomat: o'quvchi -> o'tgan kunlar; guruh -> dars o'tgan kunlar
+        came = defaultdict(set)
+        held = defaultdict(set)
+        for sid, d in (
+            Attendance.objects.filter(date__range=(start, end), student__in=students_qs)
+            .values_list("student_id", "date").distinct()
+        ):
+            came[sid].add(d)
+            held[group_of.get(sid)].add(d)
+
+        # mavzu yozilgan darslar ham "dars o'tgan" kun hisoblanadi
+        for g_id, d, topic in Dars.objects.filter(
+            date__range=(start, end), group__in=self.get_groups()
+        ).values_list("group_id", "date", "topic"):
+            if topic:
+                held[g_id].add(d)
+
+        excused = defaultdict(set)
+        for sid, d in Sababli.objects.filter(
+            date__range=(start, end), student__in=students_qs
+        ).values_list("student_id", "date"):
+            excused[sid].add(d)
+
+        st = _pdf_styles()
+        header = ["T/r", "F.I.SH.", "Guruh", "Dars kuni", "O'tgan", "Sababli", "O'tmagan", "Foiz"]
+        rows = [header]
+        styles = _base_table_style(st) + [("ALIGN", (3, 0), (-1, -1), "CENTER")]
+
+        tot = defaultdict(int)
+        for n, s in enumerate(students, start=1):
+            cd = came.get(s.id, set())
+            held_days = held.get(s.group_id, set())
+            total_days = len(held_days | cd)
+            n_came = len(cd)
+            n_exc = len({d for d in excused.get(s.id, set()) if d not in cd and d in held_days})
+            n_abs = max(total_days - n_came - n_exc, 0)
+            pct = round(n_came * 100 / total_days) if total_days else 0
+
+            rows.append([
+                str(n),
+                Paragraph(escape(s.full_name), st["small"]),
+                Paragraph(escape(s.group.name) if s.group else "-", st["small"]),
+                str(total_days), str(n_came), str(n_exc), str(n_abs), f"{pct}%",
+            ])
+            bg = "#d9f2e0" if pct >= 80 else "#fff4c2" if pct >= 60 else "#ffd9b3"
+            if total_days:
+                styles.append(("BACKGROUND", (7, n), (7, n), colors.HexColor(bg)))
+            if n_abs:
+                styles.append(("TEXTCOLOR", (6, n), (6, n), colors.HexColor("#b42318")))
+            tot["came"] += n_came
+            tot["exc"] += n_exc
+            tot["abs"] += n_abs
+
+        rows.append(["", "Jami", "", "", str(tot["came"]), str(tot["exc"]), str(tot["abs"]), ""])
+        styles += _footer_row_style(st, len(rows) - 1)
+
+        return _pdf_response(
+            title=f"{sem_name} davomati {start:%d.%m.%Y} - {end:%d.%m.%Y}",
+            filename=f"semestr_davomat_{start:%Y-%m-%d}_{end:%Y-%m-%d}.pdf",
+            rows=rows, styles=styles,
+            col_widths=[10 * mm, 80 * mm, 40 * mm, 24 * mm, 24 * mm, 24 * mm, 26 * mm, 22 * mm],
+            info=[
+                f"Davr: {start:%d.%m.%Y} - {end:%d.%m.%Y} &nbsp;|&nbsp; "
+                f"Guruh: {escape(group_name)} &nbsp;|&nbsp; O'quvchilar: {len(students)}",
+                "Dars kuni - guruhda dars o'tgan kunlar soni. "
+                '<font color="#12805c">Yashil</font> - 80% va undan yuqori &nbsp;|&nbsp; '
+                '<font color="#8a7a00">Sariq</font> - 60-79% &nbsp;|&nbsp; '
+                '<font color="#b45309">Shaftoli</font> - 60% dan past',
+            ],
+        )

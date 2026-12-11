@@ -1,0 +1,17 @@
+/* Kichik yordamchi klasslar (inline style o'rniga). Boshqa uslublardan KEYIN ulanadi. */
+.m-0 { margin: 0; }
+.mt-0 { margin-top: 0; }
+.mt-6 { margin-top: 6px; }
+.mt-8 { margin-top: 8px; }
+.mt-10 { margin-top: 10px; }
+.mt-12 { margin-top: 12px; }
+.mt-03 { margin-top: .3rem; }
+.mt-04 { margin-top: .4rem; }
+.mt-06 { margin-top: .6rem; }
+.mt-08 { margin-top: .8rem; }
+.mb-16 { margin-bottom: 16px; }
+.py-4 { padding: 4px 0; }
+.w-90 { width: 90px; }
+.minw-110 { min-width: 110px; }
+.grow-240 { flex: 1 1 240px; }
+.between { justify-content: space-between; }

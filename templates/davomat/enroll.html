@@ -1,0 +1,48 @@
+{% load static %}
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yuzni kiritish</title>
+<link rel="stylesheet" href="{% static 'css/camera.css' %}?v=2">
+</head>
+<body>
+<div class="wrap">
+  <h1>Yuzni kiritish</h1>
+  <div class="sub">{% if student %}{{ student.full_name }}{% else %}{{ teacher.full_name }} (ustoz){% endif %}</div>
+  {% csrf_token %}
+
+  <div id="cfg" hidden
+       data-save-url="{% if student %}{% url 'save_face' student.pk %}{% else %}{% url 'save_teacher_face' teacher.pk %}{% endif %}"
+       data-done-url="{% if student %}{% url 'groups' %}{% else %}{% url 'profile' %}?date={% now 'Y-m-d' %}{% endif %}"
+       data-is-student="{% if student %}1{% else %}0{% endif %}"></div>
+
+  <video id="video" autoplay muted playsinline></video>
+  <div id="msg">Modellar yuklanmoqda...</div>
+  <button id="btn" type="button" disabled>Yuzni saqlash</button>
+
+  <div class="upload">
+    <div class="or">— yoki —</div>
+    <div class="uprow">
+      <input id="photoInput" type="file" accept="image/*">
+      <button id="photoBtn" type="button" disabled>Rasmdan saqlash</button>
+    </div>
+    <div id="previewWrap">
+      <img id="preview" alt="Tanlangan rasm">
+    </div>
+    <div id="upMsg"></div>
+  </div>
+
+  {% if student %}
+    <a href="{% url 'groups' %}">← Orqaga</a>
+  {% else %}
+    <a href="{% url 'profile' %}?date={% now 'Y-m-d' %}">← Orqaga</a>
+  {% endif %}
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js"></script>
+<script src="{% static 'js/enroll.js' %}?v=2"></script>
+<script src="{% static 'js/enroll_upload.js' %}?v=2"></script>
+</body>
+</html>

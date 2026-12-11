@@ -1,0 +1,78 @@
+{% load static %}
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Davomat kioski — Video oqimi</title>
+<link rel="stylesheet" href="{% static 'css/kiosk.css' %}">
+</head>
+<body>
+  <header class="kiosk-head">
+    <div>
+      <h1>Video davomat</h1>
+      <div class="subhead">Bir vaqtda bir nechta talabani avtomatik ajratib belgilaydi</div>
+    </div>
+    <div id="clock"></div>
+  </header>
+  {% csrf_token %}
+
+  <div class="kiosk-grid">
+    <div class="cam-col">
+      <div class="toolbar">
+        <select id="camSelect" aria-label="Kamera tanlash"></select>
+        <button type="button" id="camRetryBtn" class="btn-sm">Qayta ulash</button>
+        <label class="toggle">
+          <input type="checkbox" id="strictToggle">
+          <span>Qattiq himoya (ko'z yumish)</span>
+        </label>
+        <label class="toggle">
+          <input type="checkbox" id="mirrorToggle" checked>
+          <span>Oynali ko'rinish</span>
+        </label>
+      </div>
+
+      <div class="cam-stage">
+        <video id="video" class="mirrored" autoplay muted playsinline></video>
+        <canvas id="overlay"></canvas>
+      </div>
+
+      <div id="msg"><div class="sub">Modellar yuklanmoqda...</div></div>
+
+      <details>
+        <summary>Yuz tanilmasa — PIN bilan kirish</summary>
+        <div class="pinrow">
+          <input id="pin" type="password" inputmode="numeric" maxlength="10" placeholder="PIN" autocomplete="off">
+          <button id="pinBtn" type="button">OK</button>
+        </div>
+      </details>
+    </div>
+
+    <aside class="feed-col">
+      <div class="stats">
+        <div class="stat ok"><span id="statNew">0</span><small>Keldi</small></div>
+        <div class="stat info"><span id="statAlready">0</span><small>Avval o'tgan</small></div>
+        <div class="stat warn"><span id="statSpoof">0</span><small>Rasm rad etildi</small></div>
+      </div>
+      <h2>Oxirgi o'tganlar</h2>
+      <ul id="feed" class="feed">
+        <li class="empty">Hozircha hech kim belgilanmadi</li>
+      </ul>
+    </aside>
+  </div>
+
+  <footer>
+    Ustoz: <a href="{% url 'face_login' %}">yuz bilan kirish</a> ·
+    <a href="{% url 'login' %}?next={% url 'profile' %}">parol bilan kirish</a> ·
+    <a href="{% url 'video_attendance' %}">video fayl orqali davomat</a>
+  </footer>
+
+<div id="cfg" hidden
+     data-profile-url="{% url 'profile' %}"
+     data-checkin-url="{% url 'checkin' %}"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js"></script>
+<script src="{% static 'js/liveness.js' %}?v=6"></script>
+<script src="{% static 'js/kiosk.js' %}?v=7"></script>
+</body>
+</html>
