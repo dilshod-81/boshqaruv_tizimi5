@@ -6,7 +6,9 @@ from django.db import IntegrityError
 from django.db.models import Q
 from django.utils import timezone
 
-from .models import Attendance, Dars, DarsJadvali, Sababli, Student, WrongRoomSighting
+from .models import (
+    Attendance, CameraSighting, Dars, DarsJadvali, Sababli, Student, WrongRoomSighting,
+)
 
 # settings.py da o'zgartirish mumkin
 EARLY_MINUTES = getattr(settings, "ATT_EARLY_MINUTES", 15)  # dars boshlanishidan oldin qabul
@@ -106,6 +108,35 @@ def _get_or_create_attendance(student, day, lesson=None):
 
 def _clean_room(room):
     return " ".join((room or "").split())
+
+
+def record_camera_sighting(student, camera_name="", camera_room="", now=None):
+    """Talabaning qaysi kamera va xonada ko'ringanini saqlaydi (60 soniyalik spam filtr bilan)."""
+    now = now or timezone.now()
+    day = timezone.localdate(now)
+    cam_name = _clean_room(camera_name)[:60]
+    cam_room = _clean_room(camera_room)[:50]
+    if not cam_name and not cam_room:
+        cam_name = "Kamera"
+
+    latest = CameraSighting.objects.filter(student=student, date=day).order_by("-seen_at").first()
+    if (
+        latest is not None
+        and latest.camera_name.casefold() == cam_name.casefold()
+        and latest.room.casefold() == cam_room.casefold()
+        and (now - latest.seen_at) <= timedelta(seconds=60)
+    ):
+        latest.seen_at = now
+        latest.save(update_fields=["seen_at"])
+        return latest
+
+    return CameraSighting.objects.create(
+        student=student,
+        date=day,
+        camera_name=cam_name,
+        room=cam_room,
+        seen_at=now,
+    )
 
 
 def mark_attendance(student, now=None, camera_room=""):

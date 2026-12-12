@@ -1,0 +1,134 @@
+{% extends "davomat/base.html" %}
+{% block title %}Talabani topish — {{ day|date:"d.m.Y" }}{% endblock %}
+
+{% block content %}
+<h1>Talabani topish (kameralar bo'yicha) — {{ day|date:"d.m.Y" }}</h1>
+
+<form method="get" class="daybar-form">
+  <label for="l-date">Sana</label>
+  <input id="l-date" type="date" name="date" value="{{ day|date:'Y-m-d' }}">
+
+  <label for="l-q">Ism / PIN</label>
+  <input id="l-q" type="search" name="q" value="{{ q }}" placeholder="Masalan: Vali yoki 1234">
+
+  <label for="l-group">Guruh</label>
+  <select id="l-group" name="group">
+    <option value="">Hammasi</option>
+    {% for g in groups %}
+    <option value="{{ g.id }}" {% if g.id == group_id %}selected{% endif %}>{{ g.name }}</option>
+    {% endfor %}
+  </select>
+
+  <label for="l-room">Xona</label>
+  <select id="l-room" name="room">
+    <option value="">Barcha xonalar</option>
+    {% for r in rooms %}
+    <option value="{{ r }}" {% if r == room_filter %}selected{% endif %}>{{ r }}</option>
+    {% endfor %}
+  </select>
+
+  <button type="submit">Qidirish</button>
+  {% if q or room_filter or group_id or selected_student %}
+  <a href="{% url 'locate' %}?date={{ day|date:'Y-m-d' }}" class="btn">Tozalash</a>
+  {% endif %}
+</form>
+
+<div class="stats-grid">
+  <div class="panel stat-card">
+    <div class="stat-num stat-came">{{ total_seen_students }}</div>
+    <div class="muted">Kameralarda aniqlangan talaba</div>
+  </div>
+  <div class="panel stat-card">
+    <div class="stat-num">{{ total_sightings }}</div>
+    <div class="muted">Jami qaydlar</div>
+  </div>
+  <div class="panel stat-card">
+    <div class="stat-num">{{ active_camera_count }}</div>
+    <div class="muted">Faol kamera / xona</div>
+  </div>
+</div>
+
+{% if selected_student %}
+<div class="panel">
+  <h2>{{ selected_student.full_name }} — kunlik harakat tarixi ({{ day|date:"d.m.Y" }})</h2>
+  <p class="muted">
+    Guruh: {{ selected_student.group.name|default:"-" }}
+    {% if selected_student.pin %} · PIN: {{ selected_student.pin }}{% endif %}
+  </p>
+  {% if timeline %}
+  <div class="tablewrap">
+    <table>
+      <tr>
+        <th>Vaqt</th>
+        <th>Kamera</th>
+        <th>Xona / Joy</th>
+      </tr>
+      {% for t in timeline %}
+      <tr>
+        <td><strong>{{ t.seen_at|time:"H:i:s" }}</strong></td>
+        <td>{{ t.camera_name|default:"Kamera" }}</td>
+        <td>{{ t.room|default:"Ko'rsatilmagan" }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">Ushbu kunda bu talaba birorta kamerada qayd etilmagan.</p>
+  {% endif %}
+</div>
+{% endif %}
+
+<h2>Oxirgi ko'ringan joylar ({{ latest_rows|length }})</h2>
+<div class="panel tablewrap">
+  {% if latest_rows %}
+  <table>
+    <tr>
+      <th>F.I.SH.</th>
+      <th>Guruh</th>
+      {% if show_teachers %}<th>Ustoz</th>{% endif %}
+      <th>Oxirgi kamera</th>
+      <th>Xona / Joy</th>
+      <th>Vaqt</th>
+      <th>Holat</th>
+      <th>Tarix</th>
+    </tr>
+    {% for r in latest_rows %}
+    <tr {% if r.wrong_room %}class="row-excused"{% endif %}>
+      <td><strong>{{ r.student.full_name }}</strong></td>
+      <td>{{ r.student.group.name|default:"-" }}</td>
+      {% if show_teachers %}<td>{{ r.student.group.teacher.full_name|default:"-" }}</td>{% endif %}
+      <td>{{ r.sighting.camera_name|default:"Kamera" }}</td>
+      <td>
+        {% if r.wrong_room %}
+          <strong class="txt-excused">{{ r.sighting.room }}</strong>
+          <span class="muted">(darsi: {{ r.expected_room }})</span>
+        {% else %}
+          {{ r.sighting.room|default:"Ko'rsatilmagan" }}
+        {% endif %}
+      </td>
+      <td>{{ r.sighting.seen_at|time:"H:i" }}</td>
+      <td>
+        {% if r.wrong_room %}
+          <span class="txt-excused">Boshqa xonada</span>
+        {% elif r.came_today %}
+          <span class="ok">Davomatdan o'tgan</span>
+        {% else %}
+          <span class="muted">Kuzatildi</span>
+        {% endif %}
+      </td>
+      <td>
+        <a href="?date={{ day|date:'Y-m-d' }}&student={{ r.student.id }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if group_id %}&group={{ group_id }}{% endif %}{% if room_filter %}&room={{ room_filter|urlencode }}{% endif %}" class="btn">
+          Ko'rish ({{ r.count }})
+        </a>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">
+    Tanlangan mezonlar bo'yicha birorta talaba kamerada qayd etilmadi.
+    Talabalar kiosk yoki video davomat kameralari qarshisidan o'tganda ularning joylashuvi avtomatik shu yerda chiqadi.
+  </p>
+  {% endif %}
+</div>
+{% endblock %}

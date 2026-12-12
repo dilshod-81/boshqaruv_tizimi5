@@ -243,6 +243,7 @@
         strict: strictCheck.checked,
         retryMs: 3000,
         sharedRecentStudents,
+        cameraKey: title,
       }),
     };
 
@@ -304,24 +305,30 @@
       : "Yuzlar kutilmoqda..." + (slot.lastMsg ? ` · ${slot.lastMsg}` : "");
 
     if (slot.sending) return;
+    const camRoom = slot.roomInput.value.trim();
+    slot.tracker.setCameraKey(`${slot.title}|${camRoom}`);
     const batch = slot.tracker.getPendingBatch(35);
-    if (!batch.length) return;
+    const sightings = slot.tracker.consumeSightings(15);
+    const allItems = batch.concat(sightings);
+    if (!allItems.length) return;
 
     slot.sending = true;
-    const camRoom = slot.roomInput.value.trim();
     postBatch({
       source: "camera",
       group_id: groupSelect.value,
       camera_room: camRoom,
+      camera_name: slot.title,
       strict: strictCheck.checked,
-      items: batch,
+      items: allItems,
     })
       .then((resp) => {
         if (!slot.active) return;
         if (!resp || !resp.ok) {
           const errMsg = (resp && resp.error) || "Server xatosi";
           slot.lastMsg = errMsg;
-          slot.tracker.applyResults(batch.map((b) => ({ track_id: b.track_id, ok: false, error: errMsg })));
+          if (batch.length) {
+            slot.tracker.applyResults(batch.map((b) => ({ track_id: b.track_id, ok: false, error: errMsg })));
+          }
           slot.tracker.drawOverlay(slot.overlay, slot.video, mirror);
           return;
         }
@@ -329,8 +336,9 @@
         slot.tracker.applyResults(results);
         slot.tracker.drawOverlay(slot.overlay, slot.video, mirror);
         results.forEach((r) => appendResultRow(r, slot.title));
-        if (results.length) {
-          const first = results[0];
+        const liveResults = results.filter((r) => !r.sight_only);
+        if (liveResults.length) {
+          const first = liveResults[0];
           slot.lastMsg = first.ok
             ? `${first.name} (${first.already ? "avval o'tgan" : "keldi"})`
             : (first.error || "Tanilmadi");

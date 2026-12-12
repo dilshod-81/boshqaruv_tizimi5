@@ -264,7 +264,10 @@
       this.pendingTimeoutMs = opts.pendingTimeoutMs || 8000;
       this.nextId = 1;
       this.tracks = [];
-      this.recentStudents = opts.sharedRecentStudents || new Map(); // studentId -> { expiresAt, name, label, descriptor }
+      this.cameraKey = opts.cameraKey || "";
+      this.sightingCooldownMs = opts.sightingCooldownMs || 60 * 1000;
+      this.sightingQueue = [];
+      this.recentStudents = opts.sharedRecentStudents || new Map(); // studentId -> { expiresAt, name, label, descriptor, seenCameras }
 
       const scratch = document.createElement("canvas");
       scratch.width = 16;
@@ -281,8 +284,13 @@
       this.strict = !!strict;
     }
 
+    setCameraKey(cameraKey) {
+      this.cameraKey = cameraKey || "";
+    }
+
     reset(clearRecent) {
       this.tracks = [];
+      this.sightingQueue = [];
       if (clearRecent) this.recentStudents.clear();
     }
 
@@ -437,6 +445,18 @@
             tr.state = "marked";
             tr.studentId = knownSid;
             tr.label = `${knownRec.name} ✓ O'tgan`;
+            if (this.cameraKey) {
+              if (!knownRec.seenCameras) knownRec.seenCameras = new Map();
+              const lastCamAt = knownRec.seenCameras.get(this.cameraKey) || 0;
+              if (now - lastCamAt >= this.sightingCooldownMs) {
+                knownRec.seenCameras.set(this.cameraKey, now);
+                this.sightingQueue.push({
+                  track_id: tr.id,
+                  descriptor: tr.avgDesc.slice(),
+                  sight_only: true,
+                });
+              }
+            }
             continue;
           }
         }
@@ -485,6 +505,10 @@
       });
     }
 
+    consumeSightings(maxItems) {
+      return this.sightingQueue.splice(0, maxItems || 15);
+    }
+
     applyResults(results) {
       const now = Date.now();
       for (const r of results || []) {
@@ -494,6 +518,15 @@
         if (r.ok && r.teacher) {
           tr.state = "marked";
           tr.label = `${r.name} (Ustoz)`;
+        } else if (r.ok && r.sight_only) {
+          tr.state = "marked";
+          tr.studentId = r.student_id || tr.studentId || null;
+          tr.label = `${r.name} ✓ O'tgan`;
+          const rec = tr.studentId ? this.recentStudents.get(tr.studentId) : null;
+          if (rec && this.cameraKey) {
+            if (!rec.seenCameras) rec.seenCameras = new Map();
+            rec.seenCameras.set(this.cameraKey, now);
+          }
         } else if (r.ok) {
           tr.state = "marked";
           tr.studentId = r.student_id || null;
@@ -503,10 +536,14 @@
               r.lesson_end_ts && r.lesson_end_ts > now
                 ? r.lesson_end_ts
                 : now + this.cooldownMs;
+            const prev = this.recentStudents.get(tr.studentId);
+            const seenCameras = (prev && prev.seenCameras) || new Map();
+            if (this.cameraKey) seenCameras.set(this.cameraKey, now);
             this.recentStudents.set(tr.studentId, {
               expiresAt: untilMs,
               name: r.name,
               descriptor: tr.avgDesc ? tr.avgDesc.slice() : null,
+              seenCameras,
             });
           }
         } else if (r.wrong_room) {

@@ -41,6 +41,7 @@ urlpatterns = [
     path("present/", views.PresentListView.as_view(), name="present_list"),
     path("absent/", views.AbsentListView.as_view(), name="absent_list"),
     path("board/", views.BoardView.as_view(), name="board"),
+    path("locate/", views.StudentLocateView.as_view(), name="locate"),
     path("report/", views.ReportView.as_view(), name="report"),
 
     # PDF hisobotlar

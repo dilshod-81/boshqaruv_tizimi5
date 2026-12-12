@@ -7,7 +7,10 @@ from django.utils import timezone
 
 from users.models import Teacher
 
-from .models import Attendance, DarsJadvali, Guruh, Semestr, Student, WrongRoomSighting
+from .attendance_service import record_camera_sighting
+from .models import (
+    Attendance, CameraSighting, DarsJadvali, Guruh, Semestr, Student, WrongRoomSighting,
+)
 
 User = get_user_model()
 
@@ -356,3 +359,66 @@ class VideoCheckinTests(TestCase):
         self.assertAlmostEqual(self.s2.face[0], 1.0, places=5)
         self.assertEqual(self.s2.face_adapt_count, 0)
         self.assertIsNone(self.s2.face_updated_at)
+
+    def test_camera_sighting_dedup_and_different_cameras(self):
+        t0 = timezone.now()
+        s_a = record_camera_sighting(self.s1, camera_name="Kamera 1", camera_room="Foyer", now=t0)
+        s_b = record_camera_sighting(
+            self.s1, camera_name="kamera 1", camera_room="foyer", now=t0 + timedelta(seconds=20)
+        )
+        self.assertEqual(s_a.pk, s_b.pk)
+        self.assertEqual(CameraSighting.objects.filter(student=self.s1).count(), 1)
+
+        record_camera_sighting(
+            self.s1, camera_name="Kamera 2", camera_room="G-7", now=t0 + timedelta(seconds=25)
+        )
+        self.assertEqual(CameraSighting.objects.filter(student=self.s1).count(), 2)
+
+    def test_sight_only_records_location_without_attendance_or_face_adapt(self):
+        url = reverse("checkin")
+        # 0.52 >= 0.48 -> sight_only uchun yetarlicha aniq emas
+        r_weak = self._post_json(url, {
+            "camera_name": "Kamera 2",
+            "camera_room": "G-7",
+            "items": [{"track_id": 1, "descriptor": _desc(0.52), "sight_only": True}],
+        }).json()
+        self.assertTrue(r_weak["ok"])
+        self.assertFalse(r_weak["results"][0]["ok"])
+        self.assertEqual(CameraSighting.objects.filter(student=self.s1).count(), 0)
+
+        # Aniq moslik (0.20 < 0.48) -> joylashuv yoziladi, lekin davomat va face moslashuv yozilmaydi
+        r_ok = self._post_json(url, {
+            "camera_name": "Kamera 2",
+            "camera_room": "G-7",
+            "items": [{"track_id": 2, "descriptor": _desc(0.20), "sight_only": True}],
+        }).json()
+        item_res = r_ok["results"][0]
+        self.assertTrue(item_res["ok"])
+        self.assertTrue(item_res["sight_only"])
+        self.assertEqual(item_res["room"], "G-7")
+        self.assertEqual(Attendance.objects.filter(student=self.s1).count(), 0)
+        self.s1.refresh_from_db()
+        self.assertEqual(self.s1.face_adapt_count, 0)
+        self.assertEqual(
+            CameraSighting.objects.filter(student=self.s1, camera_name="Kamera 2", room="G-7").count(),
+            1,
+        )
+
+    def test_locate_view_search_filter_and_teacher_scoping(self):
+        # self.s3 boshqa ustoz (self.t2) guruhida -> ustoz1 ko'rmasligi kerak
+        t0 = timezone.now()
+        record_camera_sighting(self.s1, camera_name="Kamera 1", camera_room="Foyer", now=t0 - timedelta(minutes=5))
+        record_camera_sighting(self.s1, camera_name="Kamera 2", camera_room="G-7", now=t0)
+        record_camera_sighting(self.s3, camera_name="Kamera 3", camera_room="G-9", now=t0)
+
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        resp = self.client.get(f"{reverse('locate')}?q={self.s1.full_name}")
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Kamera 2")
+        self.assertContains(resp, "G-7")
+        self.assertContains(resp, "Foyer")  # talabaning kunlik harakat tarixida chiqadi
+        self.assertNotContains(resp, self.s3.full_name)
+
+        resp_room = self.client.get(f"{reverse('locate')}?room=Foyer")
+        self.assertContains(resp_room, self.s1.full_name)
+        self.assertContains(resp_room, "Kamera 1")

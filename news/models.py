@@ -390,3 +390,24 @@ class WrongRoomSighting(models.Model):
 
     def __str__(self):
         return f"{self.student} — darsi {self.expected_room or '-'}, {self.seen_room} xonada"
+
+
+class CameraSighting(models.Model):
+    """Talabaning istalgan kamerada ko'ringan joyi va vaqti (barcha kameralar bo'yicha qidirish uchun)."""
+    student = models.ForeignKey(
+        Student, on_delete=models.CASCADE, related_name="camera_sightings", verbose_name="O'quvchi"
+    )
+    date = models.DateField("Sana", default=timezone.localdate, db_index=True)
+    camera_name = models.CharField("Kamera", max_length=60, blank=True, default="")
+    room = models.CharField("Xona", max_length=50, blank=True, default="")
+    seen_at = models.DateTimeField("Ko'ringan vaqt", default=timezone.now, db_index=True)
+
+    class Meta:
+        ordering = ["-seen_at"]
+        verbose_name = "Kamera ko'rinishi"
+        verbose_name_plural = "Kamera ko'rinishlari"
+        indexes = [models.Index(fields=["date", "student", "-seen_at"])]
+
+    def __str__(self):
+        where = " · ".join(p for p in (self.room, self.camera_name) if p) or "Kamera"
+        return f"{self.student} — {where} ({timezone.localtime(self.seen_at):%H:%M})"

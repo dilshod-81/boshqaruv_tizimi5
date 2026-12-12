@@ -35,9 +35,13 @@ from users.models import Teacher
 from users.utils import is_teacher
 
 from .models import (
-    Attendance, Dars, DarsJadvali, Guruh, Sababli, Semestr, Student, WrongRoomSighting, generate_pin,
+    Attendance, CameraSighting, Dars, DarsJadvali, Guruh, Sababli, Semestr, Student,
+    WrongRoomSighting, generate_pin,
 )
-from .attendance_service import finalize_due_lessons, get_or_create_lesson, mark_attendance, pick_slot
+from .attendance_service import (
+    finalize_due_lessons, find_current_slot, get_or_create_lesson, mark_attendance,
+    pick_slot, record_camera_sighting,
+)
 
 THRESHOLD = 0.59           # kichikroq = qattiqroq tanish (uzoqroq masofa uchun 0.59)
 MARGIN = 0.05              # eng yaqin ikki o'quvchi orasidagi minimal farq
@@ -342,6 +346,39 @@ class DayMixin:
 
 # ---------- kiosk (talabalar uchun, login kerak emas) ----------
 
+SIGHT_ONLY_THRESHOLD = 0.48
+
+
+def _handle_sight_only(student, best_d, liveness=None, camera_name="", camera_room=""):
+    """Boshqa kamerada allaqachon o'tgan talabaning joylashuvini xavfsiz qayd etish.
+    Davomat yozmaydi va yuz shablonini yangilamaydi."""
+    if isinstance(liveness, dict):
+        if liveness.get("screen_detected") or liveness.get("static_photo"):
+            return {
+                "ok": False,
+                "sight_only": True,
+                "spoof": True,
+                "error": "Rasm/ekran rad etildi.",
+            }
+    if best_d >= SIGHT_ONLY_THRESHOLD:
+        return {"ok": False, "sight_only": True, "error": "Aniq tanilmadi"}
+
+    sight = record_camera_sighting(
+        student, camera_name=camera_name, camera_room=camera_room
+    )
+    return {
+        "ok": True,
+        "sight_only": True,
+        "already": True,
+        "student_id": student.pk,
+        "name": student.full_name,
+        "group": student.group.name if student.group else "",
+        "camera_name": sight.camera_name,
+        "room": sight.room,
+        "time": timezone.localtime(sight.seen_at).strftime("%H:%M"),
+    }
+
+
 def _active_rooms():
     return sorted({
         r.strip()
@@ -396,7 +433,7 @@ class CheckinView(View):
         # Muvaffaqiyatli urinishda hisoblagich o'chirilmaydi (limitni aylanib o'tishning oldini oladi)
         return self.mark(student)
 
-    def check_face(self, request, desc, liveness=None, teacher_only=False, strict=False, camera_room=""):
+    def check_face(self, request, desc, liveness=None, teacher_only=False, strict=False, camera_room="", camera_name=""):
         if not _valid_descriptor(desc):
             return JsonResponse({"ok": False, "error": "Yuz aniqlanmadi"})
 
@@ -417,6 +454,7 @@ class CheckinView(View):
         if kind == "student":
             res = mark_attendance(obj, camera_room=camera_room)
             _maybe_adapt_face(obj, desc, best_d, second_d, res)
+            record_camera_sighting(obj, camera_name=camera_name, camera_room=camera_room)
             return JsonResponse(res)
 
         resp = {"ok": False, "error": "Tanilmadi"}
@@ -427,7 +465,7 @@ class CheckinView(View):
             )
         return JsonResponse(resp)
 
-    def check_batch(self, request, items, strict=False, default_room=""):
+    def check_batch(self, request, items, strict=False, default_room="", default_name=""):
         """Bir nechta yuzni bir so'rovda tekshirish (100+ talaba uchun video oqimi)."""
         if len(items) > MAX_BATCH_FACES:
             items = items[:MAX_BATCH_FACES]
@@ -444,20 +482,24 @@ class CheckinView(View):
             track_id = item.get("track_id")
             desc = item.get("descriptor")
             item_room = str(item.get("camera_room") or default_room or "").strip()[:50]
+            item_name = str(item.get("camera_name") or default_name or "").strip()[:60]
+            sight_only = bool(item.get("sight_only"))
             if not _valid_descriptor(desc):
                 results.append({"index": idx, "track_id": track_id, "ok": False, "error": "Yuz aniqlanmadi"})
                 continue
 
-            live_ok, live_err = _verify_liveness(item.get("liveness"), strict=strict)
-            if not live_ok:
-                results.append({
-                    "index": idx,
-                    "track_id": track_id,
-                    "ok": False,
-                    "spoof": True,
-                    "error": live_err,
-                })
-                continue
+            liveness = item.get("liveness")
+            if not sight_only:
+                live_ok, live_err = _verify_liveness(liveness, strict=strict)
+                if not live_ok:
+                    results.append({
+                        "index": idx,
+                        "track_id": track_id,
+                        "ok": False,
+                        "spoof": True,
+                        "error": live_err,
+                    })
+                    continue
 
             kind, obj, best_d, second_d, limit = _match_face(desc, candidates)
             if kind is None:
@@ -468,6 +510,15 @@ class CheckinView(View):
                 continue
 
             if kind == "teacher":
+                if sight_only:
+                    results.append({
+                        "index": idx,
+                        "track_id": track_id,
+                        "ok": False,
+                        "sight_only": True,
+                        "error": "Talaba topilmadi",
+                    })
+                    continue
                 teacher_redirect = None
                 if not seen_students:
                     login(request, obj.user, backend="django.contrib.auth.backends.ModelBackend")
@@ -483,15 +534,25 @@ class CheckinView(View):
                 })
                 continue
 
-            seen_key = (obj.pk, item_room.casefold())
+            seen_key = (obj.pk, item_name.casefold(), item_room.casefold(), sight_only)
             if seen_key in seen_students:
                 prev = dict(seen_students[seen_key])
                 prev.update({"index": idx, "track_id": track_id})
                 results.append(prev)
                 continue
 
+            if sight_only:
+                res = _handle_sight_only(
+                    obj, best_d, liveness=liveness, camera_name=item_name, camera_room=item_room
+                )
+                res.update({"index": idx, "track_id": track_id})
+                seen_students[seen_key] = res
+                results.append(res)
+                continue
+
             res = mark_attendance(obj, camera_room=item_room)
             _maybe_adapt_face(obj, desc, best_d, second_d, res)
+            record_camera_sighting(obj, camera_name=item_name, camera_room=item_room)
             res.update({"index": idx, "track_id": track_id, "student_id": obj.pk})
             seen_students[seen_key] = res
             results.append(res)
@@ -530,9 +591,12 @@ class CheckinView(View):
 
         strict = bool(data.get("strict"))
         default_room = str(data.get("camera_room") or "").strip()[:50]
+        default_name = str(data.get("camera_name") or "").strip()[:60]
         items = data.get("items")
         if isinstance(items, list):
-            return self.check_batch(request, items, strict=strict, default_room=default_room)
+            return self.check_batch(
+                request, items, strict=strict, default_room=default_room, default_name=default_name
+            )
 
         return self.check_face(
             request,
@@ -541,6 +605,7 @@ class CheckinView(View):
             teacher_only=bool(data.get("teacher_only")),
             strict=strict,
             camera_room=default_room,
+            camera_name=default_name,
         )
 
 
@@ -579,6 +644,7 @@ class VideoAttendanceBatchView(StaffOrTeacherMixin, View):
         source = data.get("source") if data.get("source") in ("camera", "video_file") else "camera"
         strict = bool(data.get("strict"))
         default_room = str(data.get("camera_room") or "").strip()[:50]
+        default_name = str(data.get("camera_name") or "").strip()[:60]
 
         students_qs = self.get_students().filter(group__isnull=False)
         raw_gid = str(data.get("group_id") or "")
@@ -607,13 +673,15 @@ class VideoAttendanceBatchView(StaffOrTeacherMixin, View):
             track_id = item.get("track_id")
             desc = item.get("descriptor")
             item_room = str(item.get("camera_room") or default_room or "").strip()[:50]
+            item_name = str(item.get("camera_name") or default_name or "").strip()[:60]
+            sight_only = bool(item.get("sight_only")) and source == "camera"
             if not _valid_descriptor(desc):
                 summary["unknown"] += 1
                 results.append({"index": idx, "track_id": track_id, "ok": False, "error": "Yuz noto'g'ri"})
                 continue
 
             liveness = item.get("liveness")
-            if source == "camera":
+            if source == "camera" and not sight_only:
                 live_ok, live_err = _verify_liveness(liveness, strict=strict)
                 if not live_ok:
                     summary["spoof"] += 1
@@ -621,7 +689,7 @@ class VideoAttendanceBatchView(StaffOrTeacherMixin, View):
                         "index": idx, "track_id": track_id, "ok": False, "spoof": True, "error": live_err
                     })
                     continue
-            else:
+            elif source != "camera":
                 frames = liveness.get("frames", 0) if isinstance(liveness, dict) else 0
                 if not isinstance(frames, int) or isinstance(frames, bool) or frames < 2:
                     summary["unknown"] += 1
@@ -637,17 +705,35 @@ class VideoAttendanceBatchView(StaffOrTeacherMixin, View):
                 results.append({"index": idx, "track_id": track_id, "ok": False, "error": "Tanilmadi"})
                 continue
 
-            seen_key = (obj.pk, item_room.casefold())
+            seen_key = (obj.pk, item_name.casefold(), item_room.casefold(), sight_only)
             if seen_key in seen_students:
                 prev = dict(seen_students[seen_key])
                 prev.update({"index": idx, "track_id": track_id})
                 results.append(prev)
                 continue
+
+            if sight_only:
+                res = _handle_sight_only(
+                    obj, best_d, liveness=liveness, camera_name=item_name, camera_room=item_room
+                )
+                res.update({"index": idx, "track_id": track_id})
+                seen_students[seen_key] = res
+                if res.get("ok"):
+                    summary["matched"] += 1
+                    summary["already"] += 1
+                elif res.get("spoof"):
+                    summary["spoof"] += 1
+                else:
+                    summary["failed"] += 1
+                results.append(res)
+                continue
+
             summary["matched"] += 1
 
             res = mark_attendance(obj, camera_room=item_room)
             if source == "camera":
                 _maybe_adapt_face(obj, desc, best_d, second_d, res)
+                record_camera_sighting(obj, camera_name=item_name, camera_room=item_room)
             res.update({"index": idx, "track_id": track_id, "student_id": obj.pk})
             seen_students[seen_key] = res
             if res.get("ok"):
@@ -1329,6 +1415,124 @@ class BoardView(StaffOrTeacherMixin, DayMixin, TemplateView):
             "came_count": came.count(),
             "excused_count": excused.count(),
             "absent_count": absent.count(),
+        })
+        return context
+
+
+class StudentLocateView(StaffOrTeacherMixin, DayMixin, TemplateView):
+    """Barcha kameralar orqali talabaning joriy va kunlik joylashuvini qidirish."""
+    template_name = "davomat/locate.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        day = self.get_day()
+        is_today = day == timezone.localdate()
+        now = timezone.now()
+
+        q = self.request.GET.get("q", "").strip()[:100]
+        room_filter = self.request.GET.get("room", "").strip()[:50]
+        raw_sid = self.request.GET.get("student", "").strip()
+
+        scoped_students = self.get_students().select_related(
+            "group", "group__teacher", "created_by"
+        )
+        students_qs = self.get_group_students().select_related(
+            "group", "group__teacher", "created_by"
+        )
+        if q:
+            students_qs = students_qs.filter(
+                Q(full_name__icontains=q) | Q(pin__icontains=q)
+            )
+
+        day_sightings = CameraSighting.objects.filter(
+            date=day, student__in=scoped_students
+        )
+        rooms = sorted({
+            *_active_rooms(),
+            *{
+                r.strip()
+                for r in day_sightings.exclude(room="").values_list("room", flat=True)
+                if r.strip()
+            },
+        })
+
+        sightings_qs = (
+            CameraSighting.objects.filter(date=day, student__in=students_qs)
+            .select_related("student", "student__group", "student__group__teacher")
+            .order_by("-seen_at", "-id")
+        )
+        if room_filter:
+            sightings_qs = sightings_qs.filter(room__iexact=room_filter)
+
+        all_rows = list(sightings_qs[:1500])
+        latest_by_student = {}
+        sight_counts = defaultdict(int)
+        active_cameras = set()
+        for s in all_rows:
+            sight_counts[s.student_id] += 1
+            if s.camera_name or s.room:
+                active_cameras.add((s.camera_name, s.room))
+            if s.student_id not in latest_by_student:
+                latest_by_student[s.student_id] = s
+
+        came_ids = set(
+            Attendance.objects.filter(
+                date=day, student_id__in=latest_by_student.keys()
+            ).values_list("student_id", flat=True)
+        )
+        slot_room_cache = {}
+        latest_rows = []
+        for s in latest_by_student.values():
+            expected_room = ""
+            if is_today and s.student.group_id:
+                gid = s.student.group_id
+                if gid not in slot_room_cache:
+                    slot = find_current_slot(s.student.group, now)
+                    slot_room_cache[gid] = slot.room.strip() if slot and slot.room else ""
+                expected_room = slot_room_cache[gid]
+            wrong_room = bool(
+                s.room and expected_room and s.room.casefold() != expected_room.casefold()
+            )
+            latest_rows.append({
+                "sighting": s,
+                "student": s.student,
+                "count": sight_counts[s.student_id],
+                "came_today": s.student_id in came_ids,
+                "expected_room": expected_room,
+                "wrong_room": wrong_room,
+            })
+
+        selected_student = None
+        if raw_sid.isdigit():
+            selected_student = scoped_students.filter(pk=int(raw_sid)).first()
+        elif q:
+            matched_list = list(students_qs[:2])
+            if len(matched_list) == 1:
+                selected_student = matched_list[0]
+        elif len(latest_rows) == 1:
+            selected_student = latest_rows[0]["student"]
+
+        timeline = []
+        if selected_student is not None:
+            timeline = list(
+                CameraSighting.objects.filter(date=day, student=selected_student)
+                .order_by("-seen_at", "-id")[:100]
+            )
+
+        context.update({
+            "day": day,
+            "is_today": is_today,
+            "groups": self.get_groups(),
+            "group_id": self.get_group_id(),
+            "rooms": rooms,
+            "room_filter": room_filter,
+            "q": q,
+            "latest_rows": latest_rows,
+            "total_seen_students": len(latest_rows),
+            "total_sightings": len(all_rows),
+            "active_camera_count": len(active_cameras),
+            "selected_student": selected_student,
+            "timeline": timeline,
         })
         return context
 

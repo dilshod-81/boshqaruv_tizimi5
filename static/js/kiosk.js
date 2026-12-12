@@ -231,6 +231,7 @@
         strict: strictToggle.checked,
         retryMs: 3000,
         sharedRecentStudents,
+        cameraKey: slotTitle,
       }),
     };
 
@@ -343,17 +344,22 @@
     }
 
     if (slot.sending) return;
+    const camRoom = slot.roomInput.value.trim();
+    slot.tracker.setCameraKey(`${slot.title}|${camRoom}`);
     const batch = slot.tracker.getPendingBatch(30);
-    if (!batch.length) return;
+    const sightings = slot.tracker.consumeSightings(15);
+    const allItems = batch.concat(sightings);
+    if (!allItems.length) return;
 
     slot.sending = true;
-    const camRoom = slot.roomInput.value.trim();
-    postJson({ items: batch, strict: strictToggle.checked, camera_room: camRoom })
+    postJson({ items: allItems, strict: strictToggle.checked, camera_room: camRoom, camera_name: slot.title })
       .then((resp) => {
         if (!slot.active) return;
         if (!resp || !resp.ok) {
           const errMsg = (resp && resp.error) || "Server xatosi";
-          slot.tracker.applyResults(batch.map((b) => ({ track_id: b.track_id, ok: false, error: errMsg })));
+          if (batch.length) {
+            slot.tracker.applyResults(batch.map((b) => ({ track_id: b.track_id, ok: false, error: errMsg })));
+          }
           slot.tracker.drawOverlay(slot.canvas, slot.video, slot.mirrorCheck.checked);
           return;
         }
