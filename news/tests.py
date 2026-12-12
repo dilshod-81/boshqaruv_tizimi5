@@ -422,3 +422,19 @@ class VideoCheckinTests(TestCase):
         resp_room = self.client.get(f"{reverse('locate')}?room=Foyer")
         self.assertContains(resp_room, self.s1.full_name)
         self.assertContains(resp_room, "Kamera 1")
+
+    def test_groupless_duplicate_face_does_not_block_grouped_student(self):
+        # Guruhsiz (arxiv/test) talaba yuzi guruhdagi talabanikiga juda yaqin bo'lsa ham xalaqit bermasligi kerak
+        Student.objects.create(full_name="Guruhsiz Nusxa", group=None, face=_desc(0.01))
+        r = self._post_json(
+            reverse("checkin"),
+            {
+                "descriptor": _desc(0.02),
+                "liveness": LIVE_LIVENESS,
+                "camera_name": "Kamera 1",
+                "camera_room": "G-5",
+            },
+        ).json()
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["student_id"], self.s1.pk)
+        self.assertEqual(CameraSighting.objects.filter(student=self.s1, room="G-5").count(), 1)

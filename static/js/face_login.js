@@ -22,10 +22,7 @@
 
   while (true) {
     try {
-      const det = await faceapi
-        .detectSingleFace(video, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.40 }))
-        .withFaceLandmarks()
-        .withFaceDescriptor();
+      const det = await window.DavomatLiveness.detectSingleFace(video, { minConfidence: 0.40 });
 
       if (det) {
         const tracks = tracker.update([det], video);

@@ -258,7 +258,7 @@
     constructor(options) {
       const opts = options || {};
       this.strict = !!opts.strict;
-      this.ttlMs = opts.ttlMs || 2800;
+      this.ttlMs = opts.ttlMs || 4500;
       this.cooldownMs = opts.cooldownMs || 90 * 60 * 1000; // dars tugash vaqti kelmasa, 90 daqiqa
       this.retryMs = opts.retryMs || 3500;
       this.pendingTimeoutMs = opts.pendingTimeoutMs || 8000;
@@ -599,11 +599,23 @@
   }
 
   let _backendPromise = null;
+  function getBackend() {
+    const tf = global.faceapi && global.faceapi.tf;
+    return tf && tf.getBackend ? tf.getBackend() : "";
+  }
+
   async function initBackend() {
     if (_backendPromise) return _backendPromise;
     _backendPromise = (async () => {
       const tf = global.faceapi && global.faceapi.tf;
       if (!tf || !tf.setBackend) return null;
+      if (tf.version_core) {
+        const wasmUrl = `https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-wasm@${tf.version_core}/dist/`;
+        try {
+          if (tf.wasm && tf.wasm.setWasmPaths) tf.wasm.setWasmPaths(wasmUrl);
+          else if (tf.setWasmPaths) tf.setWasmPaths(wasmUrl);
+        } catch (e) {}
+      }
       for (const name of ["webgl", "wasm", "cpu"]) {
         try {
           if (await tf.setBackend(name)) {
@@ -613,16 +625,60 @@
         } catch (e) {}
       }
       try { await tf.ready(); } catch (e) {}
-      return tf.getBackend ? tf.getBackend() : null;
+      return getBackend() || null;
     })();
     return _backendPromise;
   }
 
   async function loadModels(modelUrl) {
-    await initBackend();
-    await global.faceapi.nets.ssdMobilenetv1.loadFromUri(modelUrl);
+    const backend = await initBackend();
+    if (backend === "cpu" && global.faceapi.nets.tinyFaceDetector) {
+      await global.faceapi.nets.tinyFaceDetector.loadFromUri(modelUrl);
+    } else {
+      await global.faceapi.nets.ssdMobilenetv1.loadFromUri(modelUrl);
+    }
     await global.faceapi.nets.faceLandmark68Net.loadFromUri(modelUrl);
     await global.faceapi.nets.faceRecognitionNet.loadFromUri(modelUrl);
+    return backend;
+  }
+
+  function _detectorOpts(opts) {
+    const cfg = opts || {};
+    const faceapi = global.faceapi;
+    if (getBackend() === "cpu" && faceapi.nets.tinyFaceDetector && faceapi.nets.tinyFaceDetector.isLoaded) {
+      return new faceapi.TinyFaceDetectorOptions({
+        inputSize: cfg.inputSize || 320,
+        scoreThreshold: cfg.minConfidence || 0.42,
+      });
+    }
+    return new faceapi.SsdMobilenetv1Options({
+      minConfidence: cfg.minConfidence || 0.35,
+      maxResults: cfg.maxResults || 60,
+    });
+  }
+
+  function detectFaces(inputEl, opts) {
+    return global.faceapi
+      .detectAllFaces(inputEl, _detectorOpts(opts))
+      .withFaceLandmarks()
+      .withFaceDescriptors();
+  }
+
+  function detectSingleFace(inputEl, opts) {
+    return global.faceapi
+      .detectSingleFace(inputEl, _detectorOpts(opts))
+      .withFaceLandmarks()
+      .withFaceDescriptor();
+  }
+
+  const VIRTUAL_CAM_RE = /virtual|manycam|\bobs\b|snap\s*camera|xsplit|youcam|droidcam|iriun/i;
+  function isVirtualCamera(label) {
+    return VIRTUAL_CAM_RE.test(label || "");
+  }
+
+  function pickRealCamera(cams) {
+    if (!cams || !cams.length) return null;
+    return cams.find((c) => !isVirtualCamera(c.label)) || cams[0];
   }
 
   global.DavomatLiveness = {
@@ -630,7 +686,12 @@
     extractFeatures,
     evaluateTrackLiveness,
     descDist,
+    getBackend,
     initBackend,
     loadModels,
+    detectFaces,
+    detectSingleFace,
+    isVirtualCamera,
+    pickRealCamera,
   };
 })(window);

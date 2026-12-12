@@ -85,10 +85,7 @@ document.addEventListener("enroll:photo", async (e) => {
     const img = e.detail.image;
     if (!img.complete) await new Promise((r) => img.addEventListener("load", r, { once: true }));
 
-    const dets = await faceapi
-      .detectAllFaces(img, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.5 }))
-      .withFaceLandmarks()
-      .withFaceDescriptors();
+    const dets = await window.DavomatLiveness.detectFaces(img, { minConfidence: 0.5 });
 
     if (dets.length === 0) {
       upSay("Rasmda yuz topilmadi. Yuz aniq va to'g'ri qaragan rasm tanlang.", true);
@@ -135,10 +132,7 @@ if (cameraOn()) {
 }
 
 async function detect() {
-  return faceapi
-    .detectSingleFace(video, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.5 }))
-    .withFaceLandmarks()
-    .withFaceDescriptor();
+  return window.DavomatLiveness.detectSingleFace(video, { minConfidence: 0.5 });
 }
 
 btn.addEventListener("click", async () => {

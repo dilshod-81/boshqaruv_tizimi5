@@ -171,7 +171,10 @@
       slot.video.srcObject.getTracks().forEach((t) => t.stop());
       slot.video.srcObject = null;
     }
-    const videoCfg = { width: { ideal: 1280 }, height: { ideal: 720 } };
+    const isGpu = window.DavomatLiveness.getBackend() === "webgl";
+    const videoCfg = isGpu
+      ? { width: { ideal: 1280 }, height: { ideal: 720 } }
+      : { width: { ideal: 640 }, height: { ideal: 480 } };
     if (deviceId) videoCfg.deviceId = { exact: deviceId };
     else videoCfg.facingMode = "environment";
 
@@ -274,6 +277,13 @@
     try {
       await startSlotStream(slot, deviceId || null);
       const cams = await listCameras();
+      const activeTrack = slot.video.srcObject && slot.video.srcObject.getVideoTracks()[0];
+      if (!deviceId && activeTrack && window.DavomatLiveness.isVirtualCamera(activeTrack.label)) {
+        const realCam = window.DavomatLiveness.pickRealCamera(cams);
+        if (realCam && realCam.deviceId && realCam.deviceId !== activeTrack.getSettings().deviceId) {
+          await startSlotStream(slot, realCam.deviceId);
+        }
+      }
       populateSelect(slot, cams);
       slot.miniMsg.textContent = "Kuzatilmoqda...";
     } catch (e) {
@@ -288,13 +298,12 @@
     }
   }
 
-  async function scanSlot(slot, detOpts) {
-    if (!slot.active || slot.video.readyState < 2 || slot.video.videoWidth <= 0) return;
+  async function scanSlot(slot) {
+    if (!slot.active || slot.video.readyState < 2 || slot.video.videoWidth <= 0) return 0;
     const mirror = slot.mirrorCheck.checked;
-    const dets = await faceapi
-      .detectAllFaces(slot.video, detOpts)
-      .withFaceLandmarks()
-      .withFaceDescriptors();
+    const t0 = performance.now();
+    const dets = await window.DavomatLiveness.detectFaces(slot.video, { minConfidence: 0.35, maxResults: 60 });
+    const elapsed = performance.now() - t0;
 
     slot.tracker.update(dets, slot.video);
     slot.tracker.drawOverlay(slot.overlay, slot.video, mirror);
@@ -302,13 +311,13 @@
       ? `Kadrda ${dets.length} ta yuz` + (slot.lastMsg ? ` · ${slot.lastMsg}` : "")
       : "Yuzlar kutilmoqda..." + (slot.lastMsg ? ` · ${slot.lastMsg}` : "");
 
-    if (slot.sending) return;
+    if (slot.sending) return elapsed;
     const camRoom = slot.roomInput.value.trim();
     slot.tracker.setCameraKey(`${slot.title}|${camRoom}`);
     const batch = slot.tracker.getPendingBatch(35);
     const sightings = slot.tracker.consumeSightings(15);
     const allItems = batch.concat(sightings);
-    if (!allItems.length) return;
+    if (!allItems.length) return elapsed;
 
     slot.sending = true;
     postBatch({
@@ -351,22 +360,24 @@
       .finally(() => {
         slot.sending = false;
       });
+    return elapsed;
   }
 
   async function runCameraLoop() {
-    const detOpts = new faceapi.SsdMobilenetv1Options({ minConfidence: 0.35, maxResults: 60 });
     while (camRunning) {
+      let pauseMs = 60;
       const snapshot = slots.slice();
       for (const slot of snapshot) {
         if (!camRunning) break;
         try {
-          await scanSlot(slot, detOpts);
+          const elapsed = await scanSlot(slot);
+          pauseMs = Math.max(60, Math.min(800, Math.round(elapsed || 0)));
         } catch (e) {
           console.error(e);
         }
-        await sleep(35);
+        await sleep(pauseMs);
       }
-      await sleep(40);
+      await sleep(pauseMs);
     }
   }
 
@@ -441,7 +452,6 @@
 
       const stepSec = Math.max(0.4, Math.min(1.0, duration / 45));
       const clusters = [];
-      const detOpts = new faceapi.SsdMobilenetv1Options({ minConfidence: 0.35, maxResults: 60 });
       let trackSeq = 1;
 
       for (let t = 0; t <= duration; t += stepSec) {
@@ -449,10 +459,7 @@
         fileStatus.textContent = `Tahlil qilinmoqda: ${pct}% (${clusters.length} ta noyob yuz topildi)`;
         await seekTo(fileVideo, Math.min(t, Math.max(0, duration - 0.05)));
 
-        const dets = await faceapi
-          .detectAllFaces(fileVideo, detOpts)
-          .withFaceLandmarks()
-          .withFaceDescriptors();
+        const dets = await window.DavomatLiveness.detectFaces(fileVideo, { minConfidence: 0.35, maxResults: 60 });
         drawFileBoxes(dets);
 
         for (const det of dets) {

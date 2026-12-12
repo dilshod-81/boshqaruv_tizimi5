@@ -144,7 +144,10 @@
     slot.prevProbe = null;
     slot.miniMsg.textContent = "Kamera ulanmoqda...";
 
-    const videoConstraints = { width: { ideal: 1280 }, height: { ideal: 720 } };
+    const isGpu = window.DavomatLiveness.getBackend() === "webgl";
+    const videoConstraints = isGpu
+      ? { width: { ideal: 1280 }, height: { ideal: 720 } }
+      : { width: { ideal: 640 }, height: { ideal: 480 } };
     if (deviceId) videoConstraints.deviceId = { exact: deviceId };
     else videoConstraints.facingMode = "user";
 
@@ -276,6 +279,13 @@
     try {
       await startSlotStream(slot, preferredDeviceId || null);
       const cams = await listCameras();
+      const activeTrack = slot.video.srcObject && slot.video.srcObject.getVideoTracks()[0];
+      if (!preferredDeviceId && activeTrack && window.DavomatLiveness.isVirtualCamera(activeTrack.label)) {
+        const realCam = window.DavomatLiveness.pickRealCamera(cams);
+        if (realCam && realCam.deviceId && realCam.deviceId !== activeTrack.getSettings().deviceId) {
+          await startSlotStream(slot, realCam.deviceId);
+        }
+      }
       await populateSelect(slot, cams);
     } catch (e) {
       slot.stage.className = "cam-stage err";
@@ -306,8 +316,6 @@
 
   showMsg(`<div class="sub">Kamera tayyor. Bir nechta talaba va kameralar parallel kuzatilmoqda...</div>`);
 
-  const detOpts = new faceapi.SsdMobilenetv1Options({ minConfidence: 0.35, maxResults: 60 });
-
   function stopAllCameras() {
     slots.forEach((s) => {
       s.active = false;
@@ -316,12 +324,11 @@
   }
 
   async function scanSlot(slot) {
-    if (!slot.active || slot.video.readyState < 2 || slot.video.videoWidth <= 0) return;
+    if (!slot.active || slot.video.readyState < 2 || slot.video.videoWidth <= 0) return 0;
 
-    const dets = await faceapi
-      .detectAllFaces(slot.video, detOpts)
-      .withFaceLandmarks()
-      .withFaceDescriptors();
+    const t0 = performance.now();
+    const dets = await window.DavomatLiveness.detectFaces(slot.video, { minConfidence: 0.35, maxResults: 60 });
+    const elapsed = performance.now() - t0;
 
     const tracks = slot.tracker.update(dets, slot.video);
     slot.tracker.drawOverlay(slot.canvas, slot.video, slot.mirrorCheck.checked);
@@ -341,13 +348,13 @@
       slot.miniMsg.textContent = `${dets.length} ta yuz · tekshirilmoqda...`;
     }
 
-    if (slot.sending) return;
+    if (slot.sending) return elapsed;
     const camRoom = slot.roomInput.value.trim();
     slot.tracker.setCameraKey(`${slot.title}|${camRoom}`);
     const batch = slot.tracker.getPendingBatch(30);
     const sightings = slot.tracker.consumeSightings(15);
     const allItems = batch.concat(sightings);
-    if (!allItems.length) return;
+    if (!allItems.length) return elapsed;
 
     slot.sending = true;
     postJson({ items: allItems, strict: strictToggle.checked, camera_room: camRoom, camera_name: slot.title })
@@ -422,21 +429,24 @@
       .finally(() => {
         slot.sending = false;
       });
+    return elapsed;
   }
 
   // Barcha faol kameralarni navbatma-navbat uzluksiz skanerlash
   while (true) {
+    let pauseMs = 60;
     if (document.activeElement !== pinInput) {
       const snapshot = slots.slice();
       for (const slot of snapshot) {
         try {
-          await scanSlot(slot);
+          const elapsed = await scanSlot(slot);
+          pauseMs = Math.max(60, Math.min(800, Math.round(elapsed || 0)));
         } catch (e) {
           console.error(`${slot.title} skaner xatosi:`, e);
         }
-        await sleep(35);
+        await sleep(pauseMs);
       }
     }
-    await sleep(50);
+    await sleep(pauseMs);
   }
 })();

@@ -130,7 +130,8 @@ def _load_face_candidates(students_qs=None, include_teachers=True):
     """Bazadan faol yuz deskriptorlarini bir marta yuklab oladi."""
     candidates = []
     if students_qs is None:
-        students_qs = Student.objects.filter(is_active=True)
+        # Guruhga biriktirilmagan yozuvlar davomatdan o'tmaydi va boshqa talabani tanishga xalaqit bermasligi kerak
+        students_qs = Student.objects.filter(is_active=True, group__isnull=False)
     for st in students_qs.exclude(face__isnull=True).select_related("group"):
         if _valid_descriptor(st.face):
             candidates.append(("student", st, st.face))
