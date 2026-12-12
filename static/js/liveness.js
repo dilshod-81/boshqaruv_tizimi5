@@ -259,12 +259,12 @@
       const opts = options || {};
       this.strict = !!opts.strict;
       this.ttlMs = opts.ttlMs || 2800;
-      this.cooldownMs = opts.cooldownMs || 45000;
+      this.cooldownMs = opts.cooldownMs || 90 * 60 * 1000; // dars tugash vaqti kelmasa, 90 daqiqa
       this.retryMs = opts.retryMs || 3500;
       this.pendingTimeoutMs = opts.pendingTimeoutMs || 8000;
       this.nextId = 1;
       this.tracks = [];
-      this.recentStudents = new Map();
+      this.recentStudents = new Map(); // studentId -> { expiresAt, name, label, descriptor }
 
       const scratch = document.createElement("canvas");
       scratch.width = 16;
@@ -315,6 +315,9 @@
     update(detections, videoEl) {
       const now = Date.now();
       this.tracks = this.tracks.filter((t) => now - t.lastSeen <= this.ttlMs);
+      for (const [sid, rec] of this.recentStudents.entries()) {
+        if (now >= rec.expiresAt) this.recentStudents.delete(sid);
+      }
 
       const usedIds = new Set();
       for (const det of detections) {
@@ -415,6 +418,29 @@
           tr.label = "Ko'zingizni pirpirating";
         }
 
+        // Shu darsda allaqachon o'tgan talaba kadrdan chiqib qayta kirsa ham qayta so'rov yubormaymiz
+        if (tr.state === "collecting" && tr.descsCount >= 2 && this.recentStudents.size > 0) {
+          let knownSid = null;
+          let knownRec = null;
+          let bestD = 0.38;
+          for (const [sid, rec] of this.recentStudents.entries()) {
+            if (rec.descriptor && now < rec.expiresAt) {
+              const d = descDist(tr.avgDesc, rec.descriptor);
+              if (d < bestD) {
+                bestD = d;
+                knownSid = sid;
+                knownRec = rec;
+              }
+            }
+          }
+          if (knownRec) {
+            tr.state = "marked";
+            tr.studentId = knownSid;
+            tr.label = `${knownRec.name} ✓ O'tgan`;
+            continue;
+          }
+        }
+
         if (tr.state === "pending") {
           if (now - tr.lastAttemptAt < this.pendingTimeoutMs) continue;
           tr.state = "collecting";
@@ -468,11 +494,16 @@
         } else if (r.ok) {
           tr.state = "marked";
           tr.studentId = r.student_id || null;
-          tr.label = `${r.name} ✓ ${r.already ? "Avval o'tgan" : "Keldi"}`;
+          tr.label = `${r.name} ✓ ${r.already ? "O'tgan" : "Keldi"}`;
           if (tr.studentId) {
+            const untilMs =
+              r.lesson_end_ts && r.lesson_end_ts > now
+                ? r.lesson_end_ts
+                : now + this.cooldownMs;
             this.recentStudents.set(tr.studentId, {
-              expiresAt: now + this.cooldownMs,
+              expiresAt: untilMs,
               name: r.name,
+              descriptor: tr.avgDesc ? tr.avgDesc.slice() : null,
             });
           }
         } else if (r.spoof) {

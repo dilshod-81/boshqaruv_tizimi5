@@ -15,14 +15,14 @@
   const mirrorToggle = document.getElementById("mirrorToggle");
   const feedEl = document.getElementById("feed");
   const statNew = document.getElementById("statNew");
-  const statAlready = document.getElementById("statAlready");
   const statSpoof = document.getElementById("statSpoof");
   const csrf = document.querySelector("[name=csrfmiddlewaretoken]").value;
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let pinBusy = false;
   let sendingBatch = false;
-  let countNew = 0, countAlready = 0, countSpoof = 0;
+  let countNew = 0, countSpoof = 0;
+  const seenFeedKeys = new Set();
 
   const clock = document.getElementById("clock");
   const tick = () => {
@@ -83,11 +83,11 @@
       } else {
         const lesson = data.lesson_start ? ` · dars ${data.lesson_start}–${data.lesson_end}` : "";
         showMsg("ok", `<div class="name">${esc(data.name)}</div><div class="sub">${data.already ? "Avval belgilangan" : "Davomat belgilandi"} · ${esc(data.time)}${esc(lesson)}</div>`);
-        if (data.already) {
-          countAlready++;
-          statAlready.textContent = countAlready;
-          addFeedItem("info", data.name, `${data.group || "-"} · ${data.time}`, "Avval o'tgan");
-        } else {
+        const dedupKey = data.student_id
+          ? `${data.student_id}:${data.lesson_id || data.lesson_start || "daily"}`
+          : null;
+        if (!data.already && (!dedupKey || !seenFeedKeys.has(dedupKey))) {
+          if (dedupKey) seenFeedKeys.add(dedupKey);
           countNew++;
           statNew.textContent = countNew;
           addFeedItem("ok", data.name, `${data.group || "-"} · ${data.time}`, "Keldi (PIN)");
@@ -194,7 +194,6 @@
 
   const tracker = new window.DavomatLiveness.FaceTracker({
     strict: strictToggle.checked,
-    cooldownMs: 45000,
     retryMs: 3000,
   });
 
@@ -286,11 +285,11 @@
                     addFeedItem("info", r.name, "Ustoz", "Ustoz");
                   } else if (r.ok) {
                     const lesson = r.lesson_start ? ` · ${r.lesson_start}–${r.lesson_end}` : "";
-                    if (r.already) {
-                      countAlready++;
-                      statAlready.textContent = countAlready;
-                      addFeedItem("info", r.name, `${r.group || "-"} · ${r.time}${lesson}`, "Avval o'tgan");
-                    } else {
+                    const dedupKey = r.student_id
+                      ? `${r.student_id}:${r.lesson_id || r.lesson_start || "daily"}`
+                      : null;
+                    if (!r.already && (!dedupKey || !seenFeedKeys.has(dedupKey))) {
+                      if (dedupKey) seenFeedKeys.add(dedupKey);
                       countNew++;
                       statNew.textContent = countNew;
                       addFeedItem("ok", r.name, `${r.group || "-"} · ${r.time}${lesson}`, "Keldi");

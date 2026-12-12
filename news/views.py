@@ -50,6 +50,10 @@ FACE_RATE_WINDOW = 60
 MAX_PHOTO_SIZE = 5 * 1024 * 1024  # 5 MB
 MAX_BATCH_FACES = 40       # bitta kiosk so'rovidagi maksimal yuzlar soni
 MAX_VIDEO_BATCH_FACES = 150  # ustoz video tahlilidagi maksimal yuzlar soni
+ADAPT_MAX_DIST = 0.42      # bazadagi yuzni moslashtirish uchun maksimal masofa
+ADAPT_MIN_MARGIN = 0.12    # ikkinchi nomzoddan minimal farq
+ADAPT_OLD_WEIGHT = 0.85    # 85% eski + 15% yangi
+ADAPT_NEW_WEIGHT = 0.15
 
 
 # ---------- yordamchi funksiyalar ----------
@@ -154,6 +158,23 @@ def _match_face(desc, candidates):
     if best_d < limit and (second_d - best_d) >= MARGIN:
         return kind, obj, best_d, second_d, limit
     return None, None, best_d, second_d, limit
+
+
+def _maybe_adapt_face(student, new_desc, best_d, second_d, res):
+    """Faqat yangi davomatda va juda ishonchli tanishda yuz vektorini 85% eski + 15% yangi qilib moslashtiradi."""
+    if not (res.get("ok") and not res.get("already")):
+        return
+    if best_d > ADAPT_MAX_DIST or (second_d - best_d) < ADAPT_MIN_MARGIN:
+        return
+    if not (_valid_descriptor(student.face) and _valid_descriptor(new_desc)):
+        return
+    blended = [
+        round(ADAPT_OLD_WEIGHT * old + ADAPT_NEW_WEIGHT * new, 6)
+        for old, new in zip(student.face, new_desc)
+    ]
+    if _valid_descriptor(blended):
+        student.face = blended
+        student.save(update_fields=["face"])
 
 
 def _is_real_image(f):
@@ -266,8 +287,8 @@ class StaffOrTeacherMixin(UserPassesTestMixin):
         return context
 
     def get_group_students(self):
-        """O'quvchilar: ruxsat doirasida, tanlangan guruh bo'lsa shu guruh bilan."""
-        qs = self.get_students()
+        """O'quvchilar: ruxsat doirasida (faqat guruhga biriktirilganlar), tanlangan guruh bo'lsa shu guruh bilan."""
+        qs = self.get_students().filter(group__isnull=False)
         gid = self.get_group_id()
         return qs.filter(group_id=gid) if gid else qs
 
@@ -377,7 +398,9 @@ class CheckinView(View):
         if kind == "teacher":
             return self.login_teacher(request, obj)
         if kind == "student":
-            return self.mark(obj)
+            res = mark_attendance(obj)
+            _maybe_adapt_face(obj, desc, best_d, second_d, res)
+            return JsonResponse(res)
 
         resp = {"ok": False, "error": "Tanilmadi"}
         if settings.DEBUG:  # faqat DEBUG=True da sabab ko'rinadi
@@ -449,6 +472,7 @@ class CheckinView(View):
                 continue
 
             res = mark_attendance(obj)
+            _maybe_adapt_face(obj, desc, best_d, second_d, res)
             res.update({"index": idx, "track_id": track_id, "student_id": obj.pk})
             seen_students[obj.pk] = res
             results.append(res)
@@ -531,7 +555,7 @@ class VideoAttendanceBatchView(StaffOrTeacherMixin, View):
         source = data.get("source") if data.get("source") in ("camera", "video_file") else "camera"
         strict = bool(data.get("strict"))
 
-        students_qs = self.get_students()
+        students_qs = self.get_students().filter(group__isnull=False)
         raw_gid = str(data.get("group_id") or "")
         if raw_gid.isdigit():
             if not self.get_groups().filter(pk=int(raw_gid)).exists():
@@ -592,6 +616,8 @@ class VideoAttendanceBatchView(StaffOrTeacherMixin, View):
             summary["matched"] += 1
 
             res = mark_attendance(obj)
+            if source == "camera":
+                _maybe_adapt_face(obj, desc, best_d, second_d, res)
             res.update({"index": idx, "track_id": track_id, "student_id": obj.pk})
             seen_students[obj.pk] = res
             if res.get("ok"):

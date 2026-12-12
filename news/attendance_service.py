@@ -1,7 +1,8 @@
 """Davomat mantig'i: jadvaldan dars topish, davomat yozish, darsni yakunlash."""
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 
 from django.conf import settings
+from django.db import IntegrityError
 from django.db.models import Q
 from django.utils import timezone
 
@@ -72,15 +73,35 @@ def get_or_create_lesson(slot, day):
 
 def _result(att, student, already, lesson=None):
     local = timezone.localtime(att.checked_at)
+    if lesson and lesson.ends_at:
+        end_ts = int(lesson.ends_at.timestamp() * 1000)
+    else:
+        end_ts = int(_aware(att.date, time(23, 59, 59)).timestamp() * 1000)
     return {
         "ok": True,
+        "student_id": student.pk,
         "name": student.full_name,
         "already": already,
         "time": local.strftime("%H:%M"),
         "group": student.group.name if student.group else "",
+        "lesson_id": lesson.pk if lesson else None,
         "lesson_start": lesson.start_time.strftime("%H:%M") if lesson and lesson.start_time else "",
         "lesson_end": lesson.end_time.strftime("%H:%M") if lesson and lesson.end_time else "",
+        "lesson_end_ts": end_ts,
     }
+
+
+def _get_or_create_attendance(student, day, lesson=None):
+    try:
+        if lesson is None:
+            return Attendance.objects.get_or_create(student=student, date=day, lesson=None)
+        return Attendance.objects.get_or_create(
+            student=student, lesson=lesson, defaults={"date": day}
+        )
+    except IntegrityError:
+        if lesson is None:
+            return Attendance.objects.get(student=student, date=day, lesson=None), False
+        return Attendance.objects.get(student=student, lesson=lesson), False
 
 
 def mark_attendance(student, now=None):
@@ -89,14 +110,15 @@ def mark_attendance(student, now=None):
     day = timezone.localdate(now)
     group = student.group
 
-    # Guruhsiz yoki jadvali umuman kiritilmagan guruh: eski usul (kunlik davomat)
-    if group is None or not DarsJadvali.objects.filter(
+    if group is None:
+        return {"ok": False, "error": "Talaba birorta guruhga biriktirilmagan"}
+
+    # Jadvali umuman kiritilmagan guruh: kuniga bir marta
+    if not DarsJadvali.objects.filter(
         group=group, semester__is_active=True,
         semester__start_date__lte=day, semester__end_date__gte=day,
     ).exists():
-        att, created = Attendance.objects.get_or_create(
-            student=student, date=day, lesson=None
-        )
+        att, created = _get_or_create_attendance(student, day, lesson=None)
         return _result(att, student, not created)
 
     slot = find_current_slot(group, now)
@@ -111,10 +133,7 @@ def mark_attendance(student, now=None):
         return {"ok": False, "error": msg}
 
     lesson = get_or_create_lesson(slot, day)
-    # get_or_create: ikki marta tez bosilsa ham (unique cheklov) xato chiqmaydi
-    att, created = Attendance.objects.get_or_create(
-        student=student, lesson=lesson, defaults={"date": day}
-    )
+    att, created = _get_or_create_attendance(student, day, lesson=lesson)
     return _result(att, student, not created, lesson)
 
 

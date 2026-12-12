@@ -322,13 +322,15 @@ class _ReadOnlyStudentAdmin(TeacherScopedAdmin):
 class PresentStudentAdmin(_ReadOnlyStudentAdmin):
     def get_queryset(self, request):
         return super().get_queryset(request).filter(
-            is_active=True, id__in=self._came_ids(request)
+            is_active=True, group__isnull=False, id__in=self._came_ids(request)
         )
 
 
 @admin.register(AbsentStudent)
 class AbsentStudentAdmin(_ReadOnlyStudentAdmin):
     def get_queryset(self, request):
-        return super().get_queryset(request).filter(is_active=True).exclude(
+        return super().get_queryset(request).filter(
+            is_active=True, group__isnull=False
+        ).exclude(
             id__in=self._came_ids(request)
         )

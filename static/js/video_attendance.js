@@ -27,12 +27,11 @@
   const fileOverlay = document.getElementById("fileOverlay");
 
   const statNewEl = document.getElementById("vStatNew");
-  const statAlreadyEl = document.getElementById("vStatAlready");
   const statSpoofEl = document.getElementById("vStatSpoof");
   const resultsBody = document.getElementById("vResultsBody");
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  let statNew = 0, statAlready = 0, statSpoof = 0;
+  let statNew = 0, statSpoof = 0;
   let camRunning = false;
   let sendingCam = false;
   let modelsLoaded = false;
@@ -46,28 +45,21 @@
   }
 
   function appendResultRow(r) {
-    if (resultsBody.querySelector("td[colspan]")) {
-      resultsBody.innerHTML = "";
-    }
     const tr = document.createElement("tr");
-    let badge = "";
     if (r.ok) {
-      if (r.student_id && recordedStudents.has(r.student_id)) return;
-      if (r.student_id) recordedStudents.add(r.student_id);
-      if (r.already) {
-        statAlready++;
-        statAlreadyEl.textContent = statAlready;
-        badge = `<span class="muted">Avval o'tgan</span>`;
-      } else {
-        statNew++;
-        statNewEl.textContent = statNew;
-        badge = `<span class="ok">Keldi</span>`;
-      }
+      if (r.already) return;
+      const dedupKey = r.student_id
+        ? `${r.student_id}:${r.lesson_id || r.lesson_start || "daily"}`
+        : null;
+      if (dedupKey && recordedStudents.has(dedupKey)) return;
+      if (dedupKey) recordedStudents.add(dedupKey);
+      statNew++;
+      statNewEl.textContent = statNew;
       tr.innerHTML =
         `<td>${esc(r.name)}</td>` +
         `<td>${esc(r.group || "-")}</td>` +
         `<td>${esc(r.time || "-")}</td>` +
-        `<td>${badge}</td>`;
+        `<td><span class="ok">Keldi</span></td>`;
     } else if (r.spoof) {
       statSpoof++;
       statSpoofEl.textContent = statSpoof;
@@ -80,6 +72,9 @@
         `<td><span class="txt-absent">Xato</span></td>`;
     } else {
       return;
+    }
+    if (resultsBody.querySelector("td[colspan]")) {
+      resultsBody.innerHTML = "";
     }
     resultsBody.prepend(tr);
   }
@@ -131,7 +126,6 @@
   // --- JONLI KAMERA REJIMI ---
   const tracker = new window.DavomatLiveness.FaceTracker({
     strict: strictCheck.checked,
-    cooldownMs: 45000,
     retryMs: 3000,
   });
   strictCheck.addEventListener("change", () => tracker.setStrict(strictCheck.checked));

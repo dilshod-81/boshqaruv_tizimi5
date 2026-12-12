@@ -237,3 +237,54 @@ class VideoCheckinTests(TestCase):
         self.assertEqual(r.headers.get("Referrer-Policy"), "same-origin")
         self.assertEqual(r.headers.get("Cross-Origin-Resource-Policy"), "same-origin")
         self.assertIn("camera=(self)", r.headers.get("Permissions-Policy", ""))
+
+    def test_student_marked_only_once_per_lesson(self):
+        url = reverse("checkin")
+        payload = {"descriptor": _desc(0.0), "liveness": LIVE_LIVENESS}
+        r1 = self._post_json(url, payload).json()
+        r2 = self._post_json(url, payload).json()
+        self.assertTrue(r1["ok"])
+        self.assertFalse(r1["already"])
+        self.assertTrue(r2["ok"])
+        self.assertTrue(r2["already"])
+        self.assertGreater(r1["lesson_end_ts"], 0)
+        self.assertEqual(Attendance.objects.filter(student=self.s1).count(), 1)
+
+    def test_groupless_student_is_not_marked_or_shown_in_absent_list(self):
+        free = Student.objects.create(full_name="Guruhsiz Talaba", group=None, face=_desc(8.0))
+        r_face = self._post_json(
+            reverse("checkin"), {"descriptor": _desc(8.0), "liveness": LIVE_LIVENESS}
+        ).json()
+        self.assertFalse(r_face["ok"])
+        r_pin = self._post_json(reverse("checkin"), {"pin": free.pin}).json()
+        self.assertFalse(r_pin["ok"])
+        self.assertEqual(Attendance.objects.filter(student=free).count(), 0)
+
+        User.objects.create_user("staff", password="Kuchli-Parol-2026", is_staff=True)
+        self.client.login(username="staff", password="Kuchli-Parol-2026")
+        r_abs = self.client.get(reverse("absent_list"))
+        self.assertNotIn(free, r_abs.context["absent"])
+
+    def test_adaptive_face_update_85_15(self):
+        url = reverse("checkin")
+        # Juda aniq tanish (masofa 0.20 <= 0.42, ikkinchidan farqi 0.80 >= 0.12)
+        r1 = self._post_json(url, {"descriptor": _desc(0.20), "liveness": LIVE_LIVENESS}).json()
+        self.assertTrue(r1["ok"])
+        self.assertFalse(r1["already"])
+        self.s1.refresh_from_db()
+        # 0.85 * 0.0 + 0.15 * 0.20 = 0.03
+        self.assertAlmostEqual(self.s1.face[0], 0.03, places=5)
+
+        # Shu darsda ikkinchi marta o'tganda (already=True) yuz qayta o'zgarmasligi kerak
+        r2 = self._post_json(url, {"descriptor": _desc(0.20), "liveness": LIVE_LIVENESS}).json()
+        self.assertTrue(r2["already"])
+        self.s1.refresh_from_db()
+        self.assertAlmostEqual(self.s1.face[0], 0.03, places=5)
+
+    def test_low_confidence_match_does_not_adapt_face(self):
+        url = reverse("checkin")
+        # Masofa 0.48 > 0.42: davomat o'tadi, lekin bazadagi yuz o'zgarmaydi
+        r = self._post_json(url, {"descriptor": _desc(1.48), "liveness": LIVE_LIVENESS}).json()
+        self.assertTrue(r["ok"])
+        self.s2.refresh_from_db()
+        self.assertAlmostEqual(self.s2.face[0], 1.0, places=5)

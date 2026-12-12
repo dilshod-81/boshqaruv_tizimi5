@@ -79,7 +79,7 @@ a { color: #93c5fd; }
   background: #1e293b; border-radius: 16px; padding: 16px; border: 1px solid #334155;
 }
 .feed-col h2 { margin: 14px 0 10px; font-size: 1.05rem; color: #cbd5e1; }
-.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
 .stat {
   background: #0f172a; border-radius: 10px; padding: 10px 8px; text-align: center;
   border: 1px solid #334155;
