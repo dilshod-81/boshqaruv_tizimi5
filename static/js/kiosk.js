@@ -231,7 +231,7 @@
         strict: strictToggle.checked,
         retryMs: 3000,
         sharedRecentStudents,
-        cameraKey: slotTitle,
+        cameraKey: title,
       }),
     };
 
