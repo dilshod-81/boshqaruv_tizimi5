@@ -36,6 +36,30 @@
 </div>
 {% endif %}
 
+{% if wrong_room_list %}
+<h2>Boshqa xonada aniqlanganlar ({{ wrong_room_list|length }})</h2>
+<div class="panel tablewrap mb-16">
+  <table>
+    <tr>
+      <th>F.I.SH.</th>
+      <th>Guruh</th>
+      <th>Jadvaldagi xona</th>
+      <th>Aniqlangan xona</th>
+      <th>Vaqt</th>
+    </tr>
+    {% for w in wrong_room_list %}
+    <tr class="row-excused">
+      <td>{{ w.student.full_name }}</td>
+      <td>{{ w.student.group.name|default:"-" }}</td>
+      <td>{{ w.expected_room|default:"-" }}</td>
+      <td><strong class="txt-excused">{{ w.seen_room }}</strong></td>
+      <td>{{ w.seen_at|time:"H:i" }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+{% endif %}
+
 {# ---- guruhlar xulosasi ---- #}
 {% if group_rows %}
 <div class="panel tablewrap mb-16">

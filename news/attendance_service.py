@@ -6,7 +6,7 @@ from django.db import IntegrityError
 from django.db.models import Q
 from django.utils import timezone
 
-from .models import Attendance, Dars, DarsJadvali, Sababli, Student
+from .models import Attendance, Dars, DarsJadvali, Sababli, Student, WrongRoomSighting
 
 # settings.py da o'zgartirish mumkin
 EARLY_MINUTES = getattr(settings, "ATT_EARLY_MINUTES", 15)  # dars boshlanishidan oldin qabul
@@ -104,7 +104,11 @@ def _get_or_create_attendance(student, day, lesson=None):
         return Attendance.objects.get(student=student, lesson=lesson), False
 
 
-def mark_attendance(student, now=None):
+def _clean_room(room):
+    return " ".join((room or "").split())
+
+
+def mark_attendance(student, now=None, camera_room=""):
     """O'quvchi davomatini uning O'Z GURUHI darsiga yozadi. dict qaytaradi (ok / error)."""
     now = now or timezone.now()
     day = timezone.localdate(now)
@@ -133,7 +137,45 @@ def mark_attendance(student, now=None):
         return {"ok": False, "error": msg}
 
     lesson = get_or_create_lesson(slot, day)
+    cam_room = _clean_room(camera_room)
+    slot_room = _clean_room(slot.room)
+
+    # Xona nazorati: agar dars xonasi va kamera xonasi ko'rsatilgan bo'lsa va mos kelmasa
+    if cam_room and slot_room and cam_room.casefold() != slot_room.casefold():
+        # Agar talaba o'z xonasida allaqachon davomatdan o'tgan bo'lsa, qayta wrong_room yozmaymiz
+        if Attendance.objects.filter(student=student, lesson=lesson).exists():
+            att = Attendance.objects.get(student=student, lesson=lesson)
+            return _result(att, student, True, lesson)
+
+        try:
+            WrongRoomSighting.objects.update_or_create(
+                student=student,
+                lesson=lesson,
+                seen_room=cam_room[:50],
+                defaults={"date": day, "expected_room": slot_room[:50]},
+            )
+        except IntegrityError:
+            pass
+
+        end_ts = int(_aware(day, slot.end_time).timestamp() * 1000)
+        return {
+            "ok": False,
+            "wrong_room": True,
+            "student_id": student.pk,
+            "name": student.full_name,
+            "group": group.name,
+            "expected_room": slot_room,
+            "seen_room": cam_room,
+            "lesson_id": lesson.pk,
+            "lesson_start": slot.start_time.strftime("%H:%M"),
+            "lesson_end": slot.end_time.strftime("%H:%M"),
+            "lesson_end_ts": end_ts,
+            "time": timezone.localtime(now).strftime("%H:%M"),
+            "error": f"Darsda yo'q ({slot_room}), {cam_room} xonada aniqlandi!",
+        }
+
     att, created = _get_or_create_attendance(student, day, lesson=lesson)
+    WrongRoomSighting.objects.filter(student=student, lesson=lesson).delete()
     return _result(att, student, not created, lesson)
 
 

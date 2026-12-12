@@ -360,3 +360,33 @@ class Sababli(models.Model):
 
     class Meta:
         unique_together = ("student", "date")
+
+
+class WrongRoomSighting(models.Model):
+    """Talaba o'z jadvalidagi xonada emas, boshqa xonadagi kamerada aniqlanganda yoziladi."""
+    student = models.ForeignKey(
+        Student, on_delete=models.CASCADE, related_name="wrong_room_sightings", verbose_name="O'quvchi"
+    )
+    lesson = models.ForeignKey(
+        Dars, on_delete=models.CASCADE, null=True, blank=True,
+        related_name="wrong_room_sightings", verbose_name="Jadvaldagi dars",
+    )
+    date = models.DateField("Sana", default=timezone.localdate)
+    expected_room = models.CharField("Jadvaldagi xona", max_length=50, blank=True)
+    seen_room = models.CharField("Ko'ringan xona", max_length=50)
+    seen_at = models.DateTimeField("Aniqlangan vaqt", auto_now=True)
+
+    class Meta:
+        ordering = ["-seen_at"]
+        verbose_name = "Boshqa xonada aniqlangan"
+        verbose_name_plural = "Boshqa xonalarda aniqlanganlar"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["student", "lesson", "seen_room"],
+                condition=Q(lesson__isnull=False),
+                name="unique_wrong_room_student_lesson",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.student} — darsi {self.expected_room or '-'}, {self.seen_room} xonada"

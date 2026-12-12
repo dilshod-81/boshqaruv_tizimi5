@@ -152,6 +152,8 @@ TEACHER_REGISTRATION_OPEN = os.environ.get(
     "1" if DEBUG else "0",
 ) == "1"
 ATT_EARLY_MINUTES = 10
+FACE_RATE_LIMIT = int(os.environ.get("FACE_RATE_LIMIT", "600"))
+FACE_RATE_WINDOW = int(os.environ.get("FACE_RATE_WINDOW", "60"))
 
 # Xavfsizlik sarlavhalari va cookie himoyasi
 SESSION_COOKIE_HTTPONLY = True

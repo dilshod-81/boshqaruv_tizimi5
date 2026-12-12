@@ -5,13 +5,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Davomat kioski — Video oqimi</title>
-<link rel="stylesheet" href="{% static 'css/kiosk.css' %}">
+<link rel="stylesheet" href="{% static 'css/kiosk.css' %}?v=4">
 </head>
 <body>
   <header class="kiosk-head">
     <div>
       <h1>Video davomat</h1>
-      <div class="subhead">Bir vaqtda bir nechta talabani avtomatik ajratib belgilaydi</div>
+      <div class="subhead">Bir vaqtda bir nechta talaba va bir nechta kamerani avtomatik boshqaradi</div>
     </div>
     <div id="clock"></div>
   </header>
@@ -20,22 +20,14 @@
   <div class="kiosk-grid">
     <div class="cam-col">
       <div class="toolbar">
-        <select id="camSelect" aria-label="Kamera tanlash"></select>
-        <button type="button" id="camRetryBtn" class="btn-sm">Qayta ulash</button>
+        <button type="button" id="addCamBtn" class="btn-sm">+ Kamera qo'shish</button>
         <label class="toggle">
           <input type="checkbox" id="strictToggle">
           <span>Qattiq himoya (ko'z yumish)</span>
         </label>
-        <label class="toggle">
-          <input type="checkbox" id="mirrorToggle" checked>
-          <span>Oynali ko'rinish</span>
-        </label>
       </div>
 
-      <div class="cam-stage">
-        <video id="video" class="mirrored" autoplay muted playsinline></video>
-        <canvas id="overlay"></canvas>
-      </div>
+      <div id="camGrid" class="cam-grid"></div>
 
       <div id="msg"><div class="sub">Modellar yuklanmoqda...</div></div>
 
@@ -69,9 +61,12 @@
 <div id="cfg" hidden
      data-profile-url="{% url 'profile' %}"
      data-checkin-url="{% url 'checkin' %}"></div>
+<datalist id="roomOptions">
+  {% for rm in rooms %}<option value="{{ rm }}">{% endfor %}
+</datalist>
 
 <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js"></script>
-<script src="{% static 'js/liveness.js' %}?v=7"></script>
-<script src="{% static 'js/kiosk.js' %}?v=9"></script>
+<script src="{% static 'js/liveness.js' %}?v=9"></script>
+<script src="{% static 'js/kiosk.js' %}?v=11"></script>
 </body>
 </html>

@@ -8,6 +8,9 @@
 
 {% csrf_token %}
 <div id="vcfg" hidden data-process-url="{% url 'video_attendance_process' %}"></div>
+<datalist id="roomOptions">
+  {% for rm in rooms %}<option value="{{ rm }}">{% endfor %}
+</datalist>
 
 <div class="panel">
   <div class="row">
@@ -33,24 +36,18 @@
 <div class="panel" id="camPanel">
   <div class="row mb-16">
     <button type="button" class="btn primary" id="startCamBtn">Kamerani yoqish</button>
-    <button type="button" class="btn danger" id="stopCamBtn" disabled>To'xtatish</button>
-    <select id="camDeviceSelect" hidden></select>
-    <label class="row">
-      <input type="checkbox" id="camMirrorCheck" checked>
-      <span>Oynali ko'rinish</span>
-    </label>
+    <button type="button" class="btn" id="addCamBtn">+ Kamera qo'shish</button>
+    <button type="button" class="btn danger" id="stopCamBtn" disabled>Hammasini to'xtatish</button>
     <span id="camStatus" class="muted">Tayyor</span>
   </div>
-  <div class="v-stage">
-    <video id="camVideo" autoplay muted playsinline class="v-video mirrored"></video>
-    <canvas id="camOverlay" class="v-overlay"></canvas>
-  </div>
+  <div id="vCamGrid" class="v-cam-grid"></div>
 </div>
 
 <!-- Video fayl yuklash bo'limi -->
 <div class="panel" id="filePanel" hidden>
   <div class="row mb-16">
     <input type="file" id="videoFileInput" accept="video/*">
+    <input type="text" id="fileRoomInput" list="roomOptions" placeholder="Xona (mas. G-7)" maxlength="50">
     <button type="button" class="btn primary" id="scanVideoBtn" disabled>Videoni tahlil qilish</button>
     <span id="fileStatus" class="muted">MP4 / WebM / MOV video tanlang</span>
   </div>
@@ -90,6 +87,6 @@
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js"></script>
-<script src="{% static 'js/liveness.js' %}?v=7"></script>
-<script src="{% static 'js/video_attendance.js' %}?v=7"></script>
+<script src="{% static 'js/liveness.js' %}?v=9"></script>
+<script src="{% static 'js/video_attendance.js' %}?v=9"></script>
 {% endblock %}

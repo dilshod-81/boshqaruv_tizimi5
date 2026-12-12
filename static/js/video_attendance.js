@@ -1,4 +1,4 @@
-// Ustoz/admin uchun video davomat (jonli ko'p yuzli kamera + video fayl tahlili)
+// Ustoz/admin uchun video davomat (bir nechta jonli kamera + video fayl tahlili)
 (async () => {
   const MODEL_URL = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/model/";
   const PROCESS_URL = document.getElementById("vcfg").dataset.processUrl;
@@ -12,15 +12,14 @@
 
   const camPanel = document.getElementById("camPanel");
   const startCamBtn = document.getElementById("startCamBtn");
+  const addCamBtn = document.getElementById("addCamBtn");
   const stopCamBtn = document.getElementById("stopCamBtn");
-  const camDeviceSelect = document.getElementById("camDeviceSelect");
-  const camMirrorCheck = document.getElementById("camMirrorCheck");
   const camStatus = document.getElementById("camStatus");
-  const camVideo = document.getElementById("camVideo");
-  const camOverlay = document.getElementById("camOverlay");
+  const vCamGrid = document.getElementById("vCamGrid");
 
   const filePanel = document.getElementById("filePanel");
   const videoFileInput = document.getElementById("videoFileInput");
+  const fileRoomInput = document.getElementById("fileRoomInput");
   const scanVideoBtn = document.getElementById("scanVideoBtn");
   const fileStatus = document.getElementById("fileStatus");
   const fileVideo = document.getElementById("fileVideo");
@@ -33,10 +32,12 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let statNew = 0, statSpoof = 0;
   let camRunning = false;
-  let sendingCam = false;
   let modelsLoaded = false;
   let fileObjectUrl = null;
+  let slotSeq = 0;
   const recordedStudents = new Set();
+  const sharedRecentStudents = new Map();
+  const slots = [];
 
   function esc(t) {
     const d = document.createElement("div");
@@ -44,7 +45,7 @@
     return d.innerHTML;
   }
 
-  function appendResultRow(r) {
+  function appendResultRow(r, camLabel) {
     const tr = document.createElement("tr");
     if (r.ok) {
       if (r.already) return;
@@ -55,16 +56,28 @@
       if (dedupKey) recordedStudents.add(dedupKey);
       statNew++;
       statNewEl.textContent = statNew;
+      const groupInfo = camLabel ? `${r.group || "-"} (${camLabel})` : (r.group || "-");
       tr.innerHTML =
         `<td>${esc(r.name)}</td>` +
-        `<td>${esc(r.group || "-")}</td>` +
+        `<td>${esc(groupInfo)}</td>` +
         `<td>${esc(r.time || "-")}</td>` +
         `<td><span class="ok">Keldi</span></td>`;
+    } else if (r.wrong_room) {
+      const wrKey = `wr:${r.student_id}:${r.lesson_id || "0"}:${r.seen_room}`;
+      if (recordedStudents.has(wrKey)) return;
+      recordedStudents.add(wrKey);
+      const groupInfo = camLabel ? `${r.group || "-"} (${camLabel})` : (r.group || "-");
+      tr.innerHTML =
+        `<td>${esc(r.name)}</td>` +
+        `<td>${esc(groupInfo)}</td>` +
+        `<td>${esc(r.time || "-")}</td>` +
+        `<td><strong class="txt-excused">Darsi ${esc(r.expected_room)} da → ${esc(r.seen_room)} xonada!</strong></td>`;
     } else if (r.spoof) {
       statSpoof++;
       statSpoofEl.textContent = statSpoof;
+      const label = camLabel ? `${camLabel}: ${r.error || "Soxta rasm"}` : (r.error || "Soxta rasm aniqlandi");
       tr.innerHTML =
-        `<td colspan="3" class="txt-excused">${esc(r.error || "Soxta rasm aniqlandi")}</td>` +
+        `<td colspan="3" class="txt-excused">${esc(label)}</td>` +
         `<td><strong class="txt-excused">Rad etildi</strong></td>`;
     } else if (r.error && r.error !== "Tanilmadi") {
       tr.innerHTML =
@@ -105,7 +118,6 @@
     }
   }
 
-  // Rejim almashtirish
   modeCamBtn.addEventListener("click", () => {
     camPanel.hidden = false;
     filePanel.hidden = true;
@@ -115,7 +127,7 @@
   });
 
   modeFileBtn.addEventListener("click", () => {
-    stopCamera();
+    stopAllCameras();
     camPanel.hidden = true;
     filePanel.hidden = false;
     strictWrap.hidden = true;
@@ -123,142 +135,247 @@
     modeCamBtn.classList.remove("primary");
   });
 
-  // --- JONLI KAMERA REJIMI ---
-  const tracker = new window.DavomatLiveness.FaceTracker({
-    strict: strictCheck.checked,
-    retryMs: 3000,
+  strictCheck.addEventListener("change", () => {
+    slots.forEach((s) => s.tracker.setStrict(strictCheck.checked));
   });
-  strictCheck.addEventListener("change", () => tracker.setStrict(strictCheck.checked));
 
-  function stopCamera() {
-    camRunning = false;
-    startCamBtn.disabled = false;
-    stopCamBtn.disabled = true;
-    if (camVideo.srcObject) {
-      camVideo.srcObject.getTracks().forEach((t) => t.stop());
-      camVideo.srcObject = null;
+  async function listCameras() {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      return devices.filter((d) => d.kind === "videoinput");
+    } catch (e) {
+      return [];
     }
-    const ctx = camOverlay.getContext("2d");
-    if (ctx) ctx.clearRect(0, 0, camOverlay.width, camOverlay.height);
+  }
+
+  function populateSelect(slot, cams) {
+    const activeTrack = slot.video.srcObject && slot.video.srcObject.getVideoTracks()[0];
+    const activeId = activeTrack && activeTrack.getSettings ? activeTrack.getSettings().deviceId : "";
+    slot.select.innerHTML = "";
+    if (!cams.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "Kamera topilmadi";
+      slot.select.appendChild(opt);
+      return;
+    }
+    cams.forEach((c, i) => {
+      const opt = document.createElement("option");
+      opt.value = c.deviceId;
+      opt.textContent = c.label || `Kamera ${i + 1}`;
+      if (activeId && c.deviceId === activeId) opt.selected = true;
+      slot.select.appendChild(opt);
+    });
+  }
+
+  async function startSlotStream(slot, deviceId) {
+    if (slot.video.srcObject) {
+      slot.video.srcObject.getTracks().forEach((t) => t.stop());
+      slot.video.srcObject = null;
+    }
+    const videoCfg = { width: { ideal: 1280 }, height: { ideal: 720 } };
+    if (deviceId) videoCfg.deviceId = { exact: deviceId };
+    else videoCfg.facingMode = "environment";
+
+    slot.video.srcObject = await navigator.mediaDevices.getUserMedia({ video: videoCfg });
+    try { await slot.video.play(); } catch (e) {}
+    for (let i = 0; i < 50 && !(slot.video.videoWidth > 0 && slot.video.readyState >= 2); i++) {
+      await sleep(100);
+    }
+  }
+
+  function updateButtons() {
+    startCamBtn.disabled = camRunning;
+    stopCamBtn.disabled = !camRunning;
+    slots.forEach((s) => {
+      s.removeBtn.hidden = slots.length <= 1;
+    });
+  }
+
+  function stopAllCameras() {
+    camRunning = false;
+    while (slots.length) {
+      const s = slots.pop();
+      s.active = false;
+      if (s.video.srcObject) s.video.srcObject.getTracks().forEach((t) => t.stop());
+      s.card.remove();
+    }
+    updateButtons();
     camStatus.textContent = "To'xtatildi";
   }
 
-  async function startCamera(deviceId) {
-    stopCamera();
-    try {
-      await ensureModels(camStatus);
-      const videoCfg = { width: { ideal: 1280 }, height: { ideal: 720 } };
-      if (deviceId) videoCfg.deviceId = { exact: deviceId };
-      else videoCfg.facingMode = "environment";
+  async function addCameraSlot(deviceId) {
+    await ensureModels(camStatus);
+    slotSeq++;
+    const title = `Kamera ${slotSeq}`;
+    const card = document.createElement("div");
+    card.className = "v-cam-card";
+    card.innerHTML =
+      `<div class="v-cam-head">` +
+        `<strong>${esc(title)}</strong>` +
+        `<select aria-label="${esc(title)}"></select>` +
+        `<input type="text" class="v-cam-room" list="roomOptions" placeholder="Xona" maxlength="50" aria-label="${esc(title)} xonasi">` +
+        `<label><input type="checkbox" checked> Oynali</label>` +
+        `<button type="button" class="btn danger btn-sm" hidden>×</button>` +
+      `</div>` +
+      `<div class="v-stage">` +
+        `<video autoplay muted playsinline class="v-video mirrored"></video>` +
+        `<canvas class="v-overlay"></canvas>` +
+      `</div>` +
+      `<div class="muted v-cam-msg">Ulanmoqda...</div>`;
+    vCamGrid.appendChild(card);
 
-      camVideo.srcObject = await navigator.mediaDevices.getUserMedia({ video: videoCfg });
-      try { await camVideo.play(); } catch (e) {}
-      for (let i = 0; i < 50 && !(camVideo.videoWidth > 0 && camVideo.readyState >= 2); i++) await sleep(100);
+    const slot = {
+      id: slotSeq,
+      title,
+      card,
+      select: card.querySelector("select"),
+      roomInput: card.querySelector(".v-cam-room"),
+      mirrorCheck: card.querySelector("input[type=checkbox]"),
+      removeBtn: card.querySelector("button"),
+      video: card.querySelector("video"),
+      overlay: card.querySelector("canvas"),
+      miniMsg: card.querySelector(".v-cam-msg"),
+      sending: false,
+      active: true,
+      lastMsg: "",
+      tracker: new window.DavomatLiveness.FaceTracker({
+        strict: strictCheck.checked,
+        retryMs: 3000,
+        sharedRecentStudents,
+      }),
+    };
 
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      const cams = devices.filter((d) => d.kind === "videoinput");
-      if (cams.length > 1) {
-        camDeviceSelect.hidden = false;
-        const prev = camDeviceSelect.value;
-        camDeviceSelect.innerHTML = "";
-        cams.forEach((c, i) => {
-          const opt = document.createElement("option");
-          opt.value = c.deviceId;
-          opt.textContent = c.label || `Kamera ${i + 1}`;
-          camDeviceSelect.appendChild(opt);
-        });
-        if (prev) camDeviceSelect.value = prev;
+    slot.mirrorCheck.addEventListener("change", () => {
+      slot.video.classList.toggle("mirrored", slot.mirrorCheck.checked);
+    });
+
+    slot.select.addEventListener("change", async () => {
+      try {
+        await startSlotStream(slot, slot.select.value);
+        slot.tracker.reset(false);
+      } catch (e) {
+        slot.miniMsg.textContent = "Kamera almashmadi: " + e.message;
       }
+    });
 
+    slot.removeBtn.addEventListener("click", () => {
+      slot.active = false;
+      if (slot.video.srcObject) slot.video.srcObject.getTracks().forEach((t) => t.stop());
+      const idx = slots.indexOf(slot);
+      if (idx >= 0) slots.splice(idx, 1);
+      card.remove();
+      if (!slots.length) camRunning = false;
+      updateButtons();
+    });
+
+    slots.push(slot);
+    updateButtons();
+
+    try {
+      await startSlotStream(slot, deviceId || null);
+      const cams = await listCameras();
+      populateSelect(slot, cams);
+      slot.miniMsg.textContent = "Kuzatilmoqda...";
+    } catch (e) {
+      slot.miniMsg.textContent = "Xato: " + e.message;
+    }
+
+    if (!camRunning) {
       camRunning = true;
-      startCamBtn.disabled = true;
-      stopCamBtn.disabled = false;
-      tracker.reset();
+      updateButtons();
       camStatus.textContent = "Kamera ishlamoqda — talabalar avtomatik belgilanmoqda...";
       runCameraLoop();
-    } catch (e) {
-      camStatus.textContent = "Xato: " + e.message;
     }
   }
 
-  if (camMirrorCheck) {
-    camMirrorCheck.addEventListener("change", () => {
-      camVideo.classList.toggle("mirrored", camMirrorCheck.checked);
-    });
+  async function scanSlot(slot, detOpts) {
+    if (!slot.active || slot.video.readyState < 2 || slot.video.videoWidth <= 0) return;
+    const mirror = slot.mirrorCheck.checked;
+    const dets = await faceapi
+      .detectAllFaces(slot.video, detOpts)
+      .withFaceLandmarks()
+      .withFaceDescriptors();
+
+    slot.tracker.update(dets, slot.video);
+    slot.tracker.drawOverlay(slot.overlay, slot.video, mirror);
+    slot.miniMsg.textContent = dets.length
+      ? `Kadrda ${dets.length} ta yuz` + (slot.lastMsg ? ` · ${slot.lastMsg}` : "")
+      : "Yuzlar kutilmoqda..." + (slot.lastMsg ? ` · ${slot.lastMsg}` : "");
+
+    if (slot.sending) return;
+    const batch = slot.tracker.getPendingBatch(35);
+    if (!batch.length) return;
+
+    slot.sending = true;
+    const camRoom = slot.roomInput.value.trim();
+    postBatch({
+      source: "camera",
+      group_id: groupSelect.value,
+      camera_room: camRoom,
+      strict: strictCheck.checked,
+      items: batch,
+    })
+      .then((resp) => {
+        if (!slot.active) return;
+        if (!resp || !resp.ok) {
+          const errMsg = (resp && resp.error) || "Server xatosi";
+          slot.lastMsg = errMsg;
+          slot.tracker.applyResults(batch.map((b) => ({ track_id: b.track_id, ok: false, error: errMsg })));
+          slot.tracker.drawOverlay(slot.overlay, slot.video, mirror);
+          return;
+        }
+        const results = resp.results || [];
+        slot.tracker.applyResults(results);
+        slot.tracker.drawOverlay(slot.overlay, slot.video, mirror);
+        results.forEach((r) => appendResultRow(r, slot.title));
+        if (results.length) {
+          const first = results[0];
+          slot.lastMsg = first.ok
+            ? `${first.name} (${first.already ? "avval o'tgan" : "keldi"})`
+            : (first.error || "Tanilmadi");
+        }
+      })
+      .catch(() => {
+        if (!slot.active) return;
+        slot.lastMsg = "Tarmoq xatosi";
+        slot.tracker.applyResults(batch.map((b) => ({ track_id: b.track_id, ok: false, error: "Tarmoq xatosi" })));
+        slot.tracker.drawOverlay(slot.overlay, slot.video, mirror);
+      })
+      .finally(() => {
+        slot.sending = false;
+      });
   }
 
   async function runCameraLoop() {
     const detOpts = new faceapi.SsdMobilenetv1Options({ minConfidence: 0.35, maxResults: 60 });
-    let lastServerMsg = "";
     while (camRunning) {
-      const mirror = camMirrorCheck ? camMirrorCheck.checked : false;
-      if (camVideo.readyState >= 2 && camVideo.videoWidth > 0) {
+      const snapshot = slots.slice();
+      for (const slot of snapshot) {
+        if (!camRunning) break;
         try {
-          const dets = await faceapi
-            .detectAllFaces(camVideo, detOpts)
-            .withFaceLandmarks()
-            .withFaceDescriptors();
-
-          tracker.update(dets, camVideo);
-          tracker.drawOverlay(camOverlay, camVideo, mirror);
-          camStatus.textContent = dets.length
-            ? `Kadrda ${dets.length} ta yuz` + (lastServerMsg ? ` · ${lastServerMsg}` : "")
-            : "Yuzlar kutilmoqda..." + (lastServerMsg ? ` · ${lastServerMsg}` : "");
-
-          if (!sendingCam) {
-            const batch = tracker.getPendingBatch(35);
-            if (batch.length > 0) {
-              sendingCam = true;
-              postBatch({
-                source: "camera",
-                group_id: groupSelect.value,
-                strict: strictCheck.checked,
-                items: batch,
-              })
-                .then((resp) => {
-                  if (!resp || !resp.ok) {
-                    const errMsg = (resp && resp.error) || "Server xatosi";
-                    lastServerMsg = errMsg;
-                    tracker.applyResults(batch.map((b) => ({ track_id: b.track_id, ok: false, error: errMsg })));
-                    tracker.drawOverlay(camOverlay, camVideo, mirror);
-                    return;
-                  }
-                  const results = resp.results || [];
-                  tracker.applyResults(results);
-                  tracker.drawOverlay(camOverlay, camVideo, mirror);
-                  results.forEach(appendResultRow);
-                  if (results.length) {
-                    const first = results[0];
-                    if (first.ok) {
-                      lastServerMsg = `${first.name} (${first.already ? "avval o'tgan" : "keldi"})`;
-                    } else {
-                      lastServerMsg = first.error || "Tanilmadi";
-                    }
-                  }
-                })
-                .catch(() => {
-                  lastServerMsg = "Tarmoq xatosi";
-                  tracker.applyResults(batch.map((b) => ({ track_id: b.track_id, ok: false, error: "Tarmoq xatosi" })));
-                  tracker.drawOverlay(camOverlay, camVideo, mirror);
-                })
-                .finally(() => {
-                  sendingCam = false;
-                });
-            }
-          }
+          await scanSlot(slot, detOpts);
         } catch (e) {
           console.error(e);
         }
+        await sleep(35);
       }
-      await sleep(60);
+      await sleep(40);
     }
   }
 
-  startCamBtn.addEventListener("click", () => startCamera(camDeviceSelect.value || null));
-  stopCamBtn.addEventListener("click", stopCamera);
-  camDeviceSelect.addEventListener("change", () => {
-    if (camRunning) startCamera(camDeviceSelect.value);
+  startCamBtn.addEventListener("click", () => {
+    if (!camRunning) addCameraSlot(null);
   });
+
+  addCamBtn.addEventListener("click", async () => {
+    const cams = await listCameras();
+    const usedIds = new Set(slots.map((s) => s.select.value).filter(Boolean));
+    const nextCam = cams.find((c) => !usedIds.has(c.deviceId));
+    await addCameraSlot(nextCam ? nextCam.deviceId : null);
+  });
+
+  stopCamBtn.addEventListener("click", stopAllCameras);
 
   // --- VIDEO FAYL YUKLASH REJIMI ---
   videoFileInput.addEventListener("change", () => {
@@ -317,8 +434,8 @@
       }
 
       const stepSec = Math.max(0.4, Math.min(1.0, duration / 45));
-      const clusters = []; // { id, avgDesc, count }
-      const detOpts = new faceapi.SsdMobilenetv1Options({ minConfidence: 0.45, maxResults: 40 });
+      const clusters = [];
+      const detOpts = new faceapi.SsdMobilenetv1Options({ minConfidence: 0.35, maxResults: 60 });
       let trackSeq = 1;
 
       for (let t = 0; t <= duration; t += stepSec) {
@@ -371,16 +488,16 @@
         liveness: { frames: c.count },
       }));
 
-      // 150 tadan bo'laklab yuborish (100+ talaba uchun)
       for (let i = 0; i < items.length; i += 100) {
         const chunk = items.slice(i, i + 100);
         const resp = await postBatch({
           source: "video_file",
           group_id: groupSelect.value,
+          camera_room: fileRoomInput ? fileRoomInput.value.trim() : "",
           items: chunk,
         });
         if (resp && resp.ok) {
-          (resp.results || []).forEach(appendResultRow);
+          (resp.results || []).forEach((r) => appendResultRow(r, "Video fayl"));
         }
       }
       fileStatus.textContent = `Tahlil tugadi: ${validClusters.length} ta noyob yuz tekshirildi.`;

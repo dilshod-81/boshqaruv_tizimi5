@@ -35,7 +35,7 @@ from users.models import Teacher
 from users.utils import is_teacher
 
 from .models import (
-    Attendance, Dars, DarsJadvali, Guruh, Sababli, Semestr, Student, generate_pin,
+    Attendance, Dars, DarsJadvali, Guruh, Sababli, Semestr, Student, WrongRoomSighting, generate_pin,
 )
 from .attendance_service import finalize_due_lessons, get_or_create_lesson, mark_attendance, pick_slot
 
@@ -45,8 +45,8 @@ TEACHER_THRESHOLD = 0.57   # ustoz yuzi bilan kirish chegarasi
 TEACHER_SESSION_SECONDS = 15 * 60  # yuz orqali kirgan ustoz sessiyasi 15 daqiqa
 MAX_FAILS = 5              # xato PIN urinishlari soni
 LOCK_SECONDS = 300         # bloklash muddati (5 daqiqa)
-FACE_RATE_LIMIT = 120      # 1 daqiqada bitta IP dan maksimal yuz tekshiruv so'rovlari
-FACE_RATE_WINDOW = 60
+FACE_RATE_LIMIT = getattr(settings, "FACE_RATE_LIMIT", 600)  # bir nechta kamera/qurilma uchun 1 daqiqada 600 so'rov
+FACE_RATE_WINDOW = getattr(settings, "FACE_RATE_WINDOW", 60)
 MAX_PHOTO_SIZE = 5 * 1024 * 1024  # 5 MB
 MAX_BATCH_FACES = 40       # bitta kiosk so'rovidagi maksimal yuzlar soni
 MAX_VIDEO_BATCH_FACES = 150  # ustoz video tahlilidagi maksimal yuzlar soni
@@ -342,8 +342,23 @@ class DayMixin:
 
 # ---------- kiosk (talabalar uchun, login kerak emas) ----------
 
+def _active_rooms():
+    return sorted({
+        r.strip()
+        for r in DarsJadvali.objects.filter(semester__is_active=True)
+        .exclude(room="")
+        .values_list("room", flat=True)
+        if r.strip()
+    })
+
+
 class KioskView(TemplateView):
     template_name = "davomat/kiosk.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["rooms"] = _active_rooms()
+        return context
 
 
 class CheckinView(View):
@@ -381,7 +396,7 @@ class CheckinView(View):
         # Muvaffaqiyatli urinishda hisoblagich o'chirilmaydi (limitni aylanib o'tishning oldini oladi)
         return self.mark(student)
 
-    def check_face(self, request, desc, liveness=None, teacher_only=False, strict=False):
+    def check_face(self, request, desc, liveness=None, teacher_only=False, strict=False, camera_room=""):
         if not _valid_descriptor(desc):
             return JsonResponse({"ok": False, "error": "Yuz aniqlanmadi"})
 
@@ -400,7 +415,7 @@ class CheckinView(View):
         if kind == "teacher":
             return self.login_teacher(request, obj)
         if kind == "student":
-            res = mark_attendance(obj)
+            res = mark_attendance(obj, camera_room=camera_room)
             _maybe_adapt_face(obj, desc, best_d, second_d, res)
             return JsonResponse(res)
 
@@ -412,7 +427,7 @@ class CheckinView(View):
             )
         return JsonResponse(resp)
 
-    def check_batch(self, request, items, strict=False):
+    def check_batch(self, request, items, strict=False, default_room=""):
         """Bir nechta yuzni bir so'rovda tekshirish (100+ talaba uchun video oqimi)."""
         if len(items) > MAX_BATCH_FACES:
             items = items[:MAX_BATCH_FACES]
@@ -428,6 +443,7 @@ class CheckinView(View):
 
             track_id = item.get("track_id")
             desc = item.get("descriptor")
+            item_room = str(item.get("camera_room") or default_room or "").strip()[:50]
             if not _valid_descriptor(desc):
                 results.append({"index": idx, "track_id": track_id, "ok": False, "error": "Yuz aniqlanmadi"})
                 continue
@@ -467,29 +483,32 @@ class CheckinView(View):
                 })
                 continue
 
-            if obj.pk in seen_students:
-                prev = dict(seen_students[obj.pk])
+            seen_key = (obj.pk, item_room.casefold())
+            if seen_key in seen_students:
+                prev = dict(seen_students[seen_key])
                 prev.update({"index": idx, "track_id": track_id})
                 results.append(prev)
                 continue
 
-            res = mark_attendance(obj)
+            res = mark_attendance(obj, camera_room=item_room)
             _maybe_adapt_face(obj, desc, best_d, second_d, res)
             res.update({"index": idx, "track_id": track_id, "student_id": obj.pk})
-            seen_students[obj.pk] = res
+            seen_students[seen_key] = res
             results.append(res)
 
         return JsonResponse({"ok": True, "results": results})
 
     def _face_rate_limited(self, request):
+        limit = getattr(settings, "FACE_RATE_LIMIT", FACE_RATE_LIMIT)
+        window = getattr(settings, "FACE_RATE_WINDOW", FACE_RATE_WINDOW)
         key = f"face_rl:{_client_ip(request)}"
-        cache.add(key, 0, FACE_RATE_WINDOW)
+        cache.add(key, 0, window)
         try:
             count = cache.incr(key)
         except ValueError:
-            cache.set(key, 1, FACE_RATE_WINDOW)
+            cache.set(key, 1, window)
             count = 1
-        return count > FACE_RATE_LIMIT
+        return count > limit
 
     def post(self, request, *args, **kwargs):
         try:
@@ -510,9 +529,10 @@ class CheckinView(View):
             )
 
         strict = bool(data.get("strict"))
+        default_room = str(data.get("camera_room") or "").strip()[:50]
         items = data.get("items")
         if isinstance(items, list):
-            return self.check_batch(request, items, strict=strict)
+            return self.check_batch(request, items, strict=strict, default_room=default_room)
 
         return self.check_face(
             request,
@@ -520,6 +540,7 @@ class CheckinView(View):
             liveness=data.get("liveness"),
             teacher_only=bool(data.get("teacher_only")),
             strict=strict,
+            camera_room=default_room,
         )
 
 
@@ -533,6 +554,7 @@ class VideoAttendanceView(StaffOrTeacherMixin, TemplateView):
         context["groups"] = self.get_groups()
         context["group_id"] = self.get_group_id()
         context["today"] = timezone.localdate()
+        context["rooms"] = _active_rooms()
         return context
 
 
@@ -556,6 +578,7 @@ class VideoAttendanceBatchView(StaffOrTeacherMixin, View):
 
         source = data.get("source") if data.get("source") in ("camera", "video_file") else "camera"
         strict = bool(data.get("strict"))
+        default_room = str(data.get("camera_room") or "").strip()[:50]
 
         students_qs = self.get_students().filter(group__isnull=False)
         raw_gid = str(data.get("group_id") or "")
@@ -573,13 +596,17 @@ class VideoAttendanceBatchView(StaffOrTeacherMixin, View):
 
         results = []
         seen_students = {}
-        summary = {"matched": 0, "marked_new": 0, "already": 0, "spoof": 0, "unknown": 0, "failed": 0}
+        summary = {
+            "matched": 0, "marked_new": 0, "already": 0,
+            "wrong_room": 0, "spoof": 0, "unknown": 0, "failed": 0,
+        }
 
         for idx, item in enumerate(items):
             if not isinstance(item, dict):
                 continue
             track_id = item.get("track_id")
             desc = item.get("descriptor")
+            item_room = str(item.get("camera_room") or default_room or "").strip()[:50]
             if not _valid_descriptor(desc):
                 summary["unknown"] += 1
                 results.append({"index": idx, "track_id": track_id, "ok": False, "error": "Yuz noto'g'ri"})
@@ -610,23 +637,26 @@ class VideoAttendanceBatchView(StaffOrTeacherMixin, View):
                 results.append({"index": idx, "track_id": track_id, "ok": False, "error": "Tanilmadi"})
                 continue
 
-            if obj.pk in seen_students:
-                prev = dict(seen_students[obj.pk])
+            seen_key = (obj.pk, item_room.casefold())
+            if seen_key in seen_students:
+                prev = dict(seen_students[seen_key])
                 prev.update({"index": idx, "track_id": track_id})
                 results.append(prev)
                 continue
             summary["matched"] += 1
 
-            res = mark_attendance(obj)
+            res = mark_attendance(obj, camera_room=item_room)
             if source == "camera":
                 _maybe_adapt_face(obj, desc, best_d, second_d, res)
             res.update({"index": idx, "track_id": track_id, "student_id": obj.pk})
-            seen_students[obj.pk] = res
+            seen_students[seen_key] = res
             if res.get("ok"):
                 if res.get("already"):
                     summary["already"] += 1
                 else:
                     summary["marked_new"] += 1
+            elif res.get("wrong_room"):
+                summary["wrong_room"] += 1
             else:
                 summary["failed"] += 1
             results.append(res)
@@ -1218,6 +1248,22 @@ class AbsentListView(StaffOrTeacherMixin, DayMixin, TemplateView):
             Sababli.objects.filter(date=day, student__in=students)
             .values_list("student_id", flat=True)
         )
+        absent_qs = (
+            students.exclude(id__in=came_ids).select_related(
+                "group", "group__teacher", "created_by"
+            )
+        )
+        wrong_rooms = {}
+        for w in (
+            WrongRoomSighting.objects.filter(date=day, student__in=students)
+            .exclude(student_id__in=came_ids)
+            .order_by("seen_at")
+        ):
+            wrong_rooms[w.student_id] = w
+        absent_list = list(absent_qs)
+        for s in absent_list:
+            s.wrong_room = wrong_rooms.get(s.id)
+
         context["day"] = day
         context["groups"] = self.get_groups()
         context["group_id"] = self.get_group_id()
@@ -1226,11 +1272,7 @@ class AbsentListView(StaffOrTeacherMixin, DayMixin, TemplateView):
         context["lessons"] = self.get_lessons(day)
         context["excused_ids"] = excused_ids
         context["excused_count"] = len(excused_ids)
-        context["absent"] = (
-            students.exclude(id__in=came_ids).select_related(
-                "group", "group__teacher", "created_by"
-            )
-        )
+        context["absent"] = absent_list
         return context
 
 
@@ -1266,6 +1308,13 @@ class BoardView(StaffOrTeacherMixin, DayMixin, TemplateView):
             .select_related("group", "group__teacher", "created_by")
         )
 
+        wrong_room_list = (
+            WrongRoomSighting.objects.filter(date=day, student__in=students)
+            .exclude(student_id__in=came_ids)
+            .select_related("student", "student__group", "lesson")
+            .order_by("-seen_at")
+        )
+
         context.update({
             "day": day,
             "is_today": day == timezone.localdate(),
@@ -1276,6 +1325,7 @@ class BoardView(StaffOrTeacherMixin, DayMixin, TemplateView):
             "came": came,
             "absent": absent,
             "excused": excused,
+            "wrong_room_list": wrong_room_list,
             "came_count": came.count(),
             "excused_count": excused.count(),
             "absent_count": absent.count(),

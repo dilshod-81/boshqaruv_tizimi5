@@ -1,11 +1,13 @@
 import json
+from datetime import time, timedelta
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from users.models import Teacher
 
-from .models import Attendance, Guruh, Student
+from .models import Attendance, DarsJadvali, Guruh, Semestr, Student, WrongRoomSighting
 
 User = get_user_model()
 
@@ -216,11 +218,12 @@ class VideoCheckinTests(TestCase):
         unassigned.refresh_from_db()
         self.assertIsNone(unassigned.group)
 
+    @override_settings(FACE_RATE_LIMIT=15)
     def test_face_checkin_rate_limit(self):
         from django.core.cache import cache
         cache.clear()
         url = reverse("checkin")
-        for _ in range(120):
+        for _ in range(15):
             self._post_json(url, {"descriptor": _desc(0.0), "liveness": LIVE_LIVENESS})
         r = self._post_json(url, {"descriptor": _desc(0.0), "liveness": LIVE_LIVENESS})
         self.assertEqual(r.status_code, 429)
@@ -264,6 +267,61 @@ class VideoCheckinTests(TestCase):
         self.client.login(username="staff", password="Kuchli-Parol-2026")
         r_abs = self.client.get(reverse("absent_list"))
         self.assertNotIn(free, r_abs.context["absent"])
+
+    def test_wrong_room_detection_marks_absent_and_logs_seen_room(self):
+        now = timezone.localtime()
+        day = now.date()
+        start_t = (now - timedelta(minutes=5)).time().replace(microsecond=0)
+        end_t = (now + timedelta(minutes=45)).time().replace(microsecond=0)
+        if end_t <= start_t:
+            start_t = time(0, 1)
+            end_t = time(23, 59)
+
+        sem = Semestr.objects.create(
+            name="2026-2027",
+            start_date=day - timedelta(days=10),
+            end_date=day + timedelta(days=60),
+            is_active=True,
+        )
+        DarsJadvali.objects.create(
+            semester=sem,
+            group=self.g1,
+            teacher=self.t1,
+            weekday=day.weekday(),
+            start_time=start_t,
+            end_time=end_t,
+            subject="Web",
+            room="G-6",
+        )
+
+        # Talaba G-7 xonadagi kameraga tushsa: davomat yozilmaydi, G-7 da aniqlandi deb qayd etiladi
+        r_wrong = self._post_json(
+            reverse("checkin"),
+            {"descriptor": _desc(0.0), "liveness": LIVE_LIVENESS, "camera_room": "G-7"},
+        ).json()
+        self.assertFalse(r_wrong["ok"])
+        self.assertTrue(r_wrong["wrong_room"])
+        self.assertEqual(r_wrong["expected_room"], "G-6")
+        self.assertEqual(r_wrong["seen_room"], "G-7")
+        self.assertEqual(Attendance.objects.filter(student=self.s1).count(), 0)
+        self.assertEqual(WrongRoomSighting.objects.filter(student=self.s1, seen_room="G-7").count(), 1)
+
+        # O'tmaganlar va Tablo sahifalarida ko'rinishini tekshirish
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        r_abs = self.client.get(f"{reverse('absent_list')}?date={day:%Y-%m-%d}&group={self.g1.pk}")
+        self.assertContains(r_abs, "G-7 xonada aniqlandi")
+        r_board = self.client.get(f"{reverse('board')}?date={day:%Y-%m-%d}")
+        self.assertContains(r_board, "Boshqa xonada aniqlanganlar")
+        self.assertContains(r_board, "G-7")
+
+        # Keyin o'z xonasiga (G-6) kirsa: davomat yoziladi va wrong_room o'chiriladi
+        r_ok = self._post_json(
+            reverse("checkin"),
+            {"descriptor": _desc(0.0), "liveness": LIVE_LIVENESS, "camera_room": "g-6"},
+        ).json()
+        self.assertTrue(r_ok["ok"])
+        self.assertEqual(Attendance.objects.filter(student=self.s1).count(), 1)
+        self.assertEqual(WrongRoomSighting.objects.filter(student=self.s1).count(), 0)
 
     def test_adaptive_face_update_85_15(self):
         url = reverse("checkin")

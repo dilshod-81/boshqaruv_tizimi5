@@ -15,6 +15,7 @@ from .models import (
     PresentStudent,
     Semestr,
     Student,
+    WrongRoomSighting,
 )
 from users.models import Teacher
 
@@ -337,3 +338,20 @@ class AbsentStudentAdmin(_ReadOnlyStudentAdmin):
         ).exclude(
             id__in=self._came_ids(request)
         )
+
+
+@admin.register(WrongRoomSighting)
+class WrongRoomSightingAdmin(TeacherScopedAdmin):
+    list_display = ("student", "date", "expected_room", "seen_room", "seen_at")
+    list_filter = ("date", "seen_room", ("student__group", admin.RelatedOnlyFieldListFilter))
+    search_fields = ("student__full_name", "expected_room", "seen_room")
+    date_hierarchy = "date"
+
+    def scope_q(self, teacher):
+        return Q(student__group__teacher=teacher)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False

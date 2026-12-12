@@ -1,4 +1,4 @@
-/* Davomat kioski (ko'p yuzli video oqimi) */
+/* Davomat kioski (ko'p yuzli va ko'p kamerali video oqimi) */
 :root { color-scheme: dark; }
 * { box-sizing: border-box; }
 body {
@@ -7,7 +7,7 @@ body {
   display: flex; flex-direction: column; align-items: center; padding: 20px 16px;
 }
 .kiosk-head {
-  width: 100%; max-width: 1120px; display: flex; justify-content: space-between;
+  width: 100%; max-width: 1220px; display: flex; justify-content: space-between;
   align-items: center; gap: 16px; margin-bottom: 14px; flex-wrap: wrap;
 }
 h1 { margin: 0; font-size: 1.55rem; }
@@ -15,47 +15,71 @@ h1 { margin: 0; font-size: 1.55rem; }
 #clock { font-size: 2.2rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 
 .kiosk-grid {
-  width: 100%; max-width: 1120px; display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(280px, 1fr); gap: 18px; align-items: start;
+  width: 100%; max-width: 1220px; display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); gap: 18px; align-items: start;
 }
-@media (max-width: 860px) {
+@media (max-width: 900px) {
   .kiosk-grid { grid-template-columns: 1fr; }
 }
 
 .toolbar {
   display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 10px;
 }
-.toolbar select {
-  padding: 6px 10px; border-radius: 8px; border: 1px solid #334155;
-  background: #1e293b; color: #e5e7eb; font: inherit; font-size: .9rem; max-width: 240px;
-}
 .btn-sm {
   padding: 6px 12px; border-radius: 8px; border: 1px solid #334155;
-  background: #1e293b; color: #e5e7eb; font-size: .9rem; cursor: pointer;
+  background: #1e293b; color: #e5e7eb; font-size: .88rem; cursor: pointer;
 }
 .btn-sm:hover { border-color: #60a5fa; }
+.btn-close { color: #fca5a5; border-color: #7f1d1d; }
 .toggle {
   display: inline-flex; align-items: center; gap: 6px; font-size: .9rem;
   color: #cbd5e1; cursor: pointer; background: #1e293b; padding: 6px 10px;
   border-radius: 8px; border: 1px solid #334155;
 }
 
+.cam-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+}
+.cam-card {
+  background: #1e293b; border: 1px solid #334155; border-radius: 14px;
+  padding: 10px; display: flex; flex-direction: column; gap: 8px; min-width: 0; overflow: hidden;
+}
+.cam-card-head {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: .85rem;
+}
+.cam-card-title { font-weight: 700; color: #cbd5e1; white-space: nowrap; flex-shrink: 0; }
+.cam-card-head select {
+  flex: 1 1 110px; width: 0; min-width: 0; max-width: 100%; padding: 4px 8px; border-radius: 7px;
+  border: 1px solid #334155; background: #0f172a; color: #e5e7eb; font: inherit; font-size: .84rem;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cam-card-head .cam-room {
+  width: 96px; flex: 0 0 96px; padding: 4px 8px; border-radius: 7px;
+  border: 1px solid #334155; background: #0f172a; color: #e5e7eb; font: inherit; font-size: .84rem;
+}
+.cam-mirror-lbl {
+  display: inline-flex; align-items: center; gap: 4px; color: #cbd5e1; cursor: pointer; white-space: nowrap; flex-shrink: 0;
+}
+.cam-mini-msg { font-size: .84rem; color: #94a3b8; min-height: 1.2em; }
+
 .cam-stage {
-  position: relative; width: 100%; border-radius: 16px; overflow: hidden;
-  background: #000; border: 3px solid #334155;
+  position: relative; width: 100%; border-radius: 12px; overflow: hidden;
+  background: #000; border: 2px solid #334155;
 }
 .cam-stage.ok { border-color: #22c55e; }
 .cam-stage.err { border-color: #ef4444; }
 .cam-stage.warn { border-color: #f59e0b; }
 video { width: 100%; display: block; background: #000; }
 video.mirrored { transform: scaleX(-1); }
-#overlay {
+.cam-stage canvas {
   position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;
 }
 
 #msg {
   margin-top: 12px; padding: 12px 16px; border-radius: 12px;
-  background: #1e293b; min-height: 60px; font-size: 1rem;
+  background: #1e293b; min-height: 58px; font-size: 1rem;
 }
 #msg .name { font-size: 1.2rem; font-weight: 700; }
 #msg .sub { color: #94a3b8; margin-top: 2px; }

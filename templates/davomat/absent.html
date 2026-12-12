@@ -87,6 +87,9 @@
   <td>
     {% if s.id in excused_ids %}
       <strong class="txt-excused">Sababli</strong>
+    {% elif s.wrong_room %}
+      <span class="txt-absent">Kelmagan ({{ s.wrong_room.expected_room }})</span>
+      <div class="txt-excused"><strong>{{ s.wrong_room.seen_room }} xonada aniqlandi</strong> ({{ s.wrong_room.seen_at|time:"H:i" }})</div>
     {% else %}
       <span class="txt-absent">Kelmagan</span>
     {% endif %}

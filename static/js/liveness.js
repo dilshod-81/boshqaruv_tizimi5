@@ -264,7 +264,7 @@
       this.pendingTimeoutMs = opts.pendingTimeoutMs || 8000;
       this.nextId = 1;
       this.tracks = [];
-      this.recentStudents = new Map(); // studentId -> { expiresAt, name, label, descriptor }
+      this.recentStudents = opts.sharedRecentStudents || new Map(); // studentId -> { expiresAt, name, label, descriptor }
 
       const scratch = document.createElement("canvas");
       scratch.width = 16;
@@ -281,9 +281,9 @@
       this.strict = !!strict;
     }
 
-    reset() {
+    reset(clearRecent) {
       this.tracks = [];
-      this.recentStudents.clear();
+      if (clearRecent) this.recentStudents.clear();
     }
 
     _matchTrack(det, usedIds) {
@@ -449,6 +449,9 @@
         if (tr.state === "error" && now - tr.lastAttemptAt < this.retryMs) {
           continue;
         }
+        if (tr.state === "wrong_room" && now - tr.lastAttemptAt < 15000) {
+          continue;
+        }
 
         const evalRes = evaluateTrackLiveness(tr, this.strict);
         if (evalRes.passed) {
@@ -506,6 +509,9 @@
               descriptor: tr.avgDesc ? tr.avgDesc.slice() : null,
             });
           }
+        } else if (r.wrong_room) {
+          tr.state = "wrong_room";
+          tr.label = `${r.name}: ${r.expected_room} yo'q → ${r.seen_room}`;
         } else if (r.spoof) {
           tr.state = "spoof";
           tr.label = r.error || "Rasm aniqlandi!";
@@ -533,7 +539,7 @@
 
         let color = "#38bdf8";
         if (tr.state === "marked") color = "#22c55e";
-        else if (tr.state === "spoof") color = "#f59e0b";
+        else if (tr.state === "spoof" || tr.state === "wrong_room") color = "#f59e0b";
         else if (tr.state === "error") color = "#ef4444";
 
         ctx.lineWidth = 3;
