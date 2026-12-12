@@ -26,9 +26,7 @@ let busy = false;
 
 // Modellar bir marta yuklanadi, kamera ham, rasm ham shundan foydalanadi
 const modelsReady = (async () => {
-  await faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL);
-  await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
-  await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
+  await window.DavomatLiveness.loadModels(MODEL_URL);
 })();
 modelsReady.catch(() => {});
 

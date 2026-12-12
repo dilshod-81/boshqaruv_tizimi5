@@ -20,7 +20,7 @@ class SecurityHeadersMiddleware:
         if not request.path.startswith("/admin/"):
             csp_parts = [
                 "default-src 'self'",
-                "script-src 'self' https://cdn.jsdelivr.net",
+                "script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net",
                 "style-src 'self'",
                 "img-src 'self' data: blob:",
                 "media-src 'self' blob:",

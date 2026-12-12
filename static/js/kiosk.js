@@ -286,9 +286,7 @@
 
   // Modellarni yuklash va birinchi kamerani yoqish
   try {
-    await faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL);
-    await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
-    await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
+    await window.DavomatLiveness.loadModels(MODEL_URL);
     await addCameraSlot(null);
   } catch (e) {
     showMsg(`<div class="name">Kamera yoki modellar ishlamadi</div><div class="sub">${esc(e.message)}. PIN bilan kiring.</div>`);

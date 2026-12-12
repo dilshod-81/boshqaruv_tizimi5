@@ -598,10 +598,39 @@
     }
   }
 
+  let _backendPromise = null;
+  async function initBackend() {
+    if (_backendPromise) return _backendPromise;
+    _backendPromise = (async () => {
+      const tf = global.faceapi && global.faceapi.tf;
+      if (!tf || !tf.setBackend) return null;
+      for (const name of ["webgl", "wasm", "cpu"]) {
+        try {
+          if (await tf.setBackend(name)) {
+            await tf.ready();
+            return name;
+          }
+        } catch (e) {}
+      }
+      try { await tf.ready(); } catch (e) {}
+      return tf.getBackend ? tf.getBackend() : null;
+    })();
+    return _backendPromise;
+  }
+
+  async function loadModels(modelUrl) {
+    await initBackend();
+    await global.faceapi.nets.ssdMobilenetv1.loadFromUri(modelUrl);
+    await global.faceapi.nets.faceLandmark68Net.loadFromUri(modelUrl);
+    await global.faceapi.nets.faceRecognitionNet.loadFromUri(modelUrl);
+  }
+
   global.DavomatLiveness = {
     FaceTracker,
     extractFeatures,
     evaluateTrackLiveness,
     descDist,
+    initBackend,
+    loadModels,
   };
 })(window);

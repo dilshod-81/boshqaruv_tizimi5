@@ -9,9 +9,7 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   try {
-    await faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL);
-    await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
-    await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
+    await window.DavomatLiveness.loadModels(MODEL_URL);
     video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
     try { await video.play(); } catch (e) {}
   } catch (e) {

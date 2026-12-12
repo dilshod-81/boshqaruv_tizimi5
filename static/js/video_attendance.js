@@ -95,9 +95,7 @@
   async function ensureModels(statusEl) {
     if (modelsLoaded) return;
     statusEl.textContent = "Yuz tanish modellari yuklanmoqda...";
-    await faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL);
-    await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
-    await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
+    await window.DavomatLiveness.loadModels(MODEL_URL);
     modelsLoaded = true;
   }
 
