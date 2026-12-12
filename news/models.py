@@ -160,6 +160,8 @@ class Student(models.Model):
     pin = models.CharField("PIN (zaxira)", max_length=10, unique=True, default=generate_pin)
     photo = models.ImageField("Rasm", upload_to="students/", null=True, blank=True)
     face = models.JSONField("Yuz ma'lumoti", null=True, blank=True)
+    face_updated_at = models.DateTimeField("Yuz oxirgi yangilangan", null=True, blank=True, editable=False)
+    face_adapt_count = models.PositiveIntegerField("Avtomatik yangilanishlar", default=0, editable=False)
     created_by = models.ForeignKey(
         "users.Teacher",
         on_delete=models.SET_NULL,

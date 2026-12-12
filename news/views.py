@@ -174,7 +174,9 @@ def _maybe_adapt_face(student, new_desc, best_d, second_d, res):
     ]
     if _valid_descriptor(blended):
         student.face = blended
-        student.save(update_fields=["face"])
+        student.face_updated_at = timezone.now()
+        student.face_adapt_count = (student.face_adapt_count or 0) + 1
+        student.save(update_fields=["face", "face_updated_at", "face_adapt_count"])
 
 
 def _is_real_image(f):
@@ -670,7 +672,9 @@ class SaveFaceView(StaffOrTeacherMixin, View):
             student.photo.save(f"student_{student.id}.jpg", photo, save=False)
 
         student.face = descriptor
-        student.save(update_fields=["face", "photo"])
+        student.face_updated_at = timezone.now()
+        student.face_adapt_count = 0
+        student.save(update_fields=["face", "photo", "face_updated_at", "face_adapt_count"])
         return JsonResponse({"ok": True})
 
 

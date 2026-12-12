@@ -88,7 +88,16 @@
           <div class="name">{{ s.full_name }}</div>
           <div class="meta">
             PIN: {{ s.pin }} ·
-            {% if s.face %}<span class="ok">yuz kiritilgan</span>{% else %}<span class="no">yuz kiritilmagan</span>{% endif %}
+            {% if s.face %}
+              <span class="ok">yuz kiritilgan</span>
+              {% if s.face_adapt_count %}
+                <span>· avtomatik yangilangan: {{ s.face_adapt_count }} marta ({{ s.face_updated_at|date:"d.m.Y H:i" }})</span>
+              {% elif s.face_updated_at %}
+                <span>· {{ s.face_updated_at|date:"d.m.Y H:i" }}</span>
+              {% endif %}
+            {% else %}
+              <span class="no">yuz kiritilmagan</span>
+            {% endif %}
             · <a href="{% url 'enroll' s.pk %}">{% if s.face %}yuzni yangilash{% else %}yuzni kiritish{% endif %}</a>
           </div>
           <details>

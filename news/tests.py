@@ -274,17 +274,27 @@ class VideoCheckinTests(TestCase):
         self.s1.refresh_from_db()
         # 0.85 * 0.0 + 0.15 * 0.20 = 0.03
         self.assertAlmostEqual(self.s1.face[0], 0.03, places=5)
+        self.assertEqual(self.s1.face_adapt_count, 1)
+        self.assertIsNotNone(self.s1.face_updated_at)
 
         # Shu darsda ikkinchi marta o'tganda (already=True) yuz qayta o'zgarmasligi kerak
         r2 = self._post_json(url, {"descriptor": _desc(0.20), "liveness": LIVE_LIVENESS}).json()
         self.assertTrue(r2["already"])
         self.s1.refresh_from_db()
         self.assertAlmostEqual(self.s1.face[0], 0.03, places=5)
+        self.assertEqual(self.s1.face_adapt_count, 1)
+
+        # Guruhlar sahifasida yangilanish soni ko'rinishini tekshirish
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        r_grp = self.client.get(reverse("groups"))
+        self.assertContains(r_grp, "avtomatik yangilangan: 1 marta")
 
     def test_low_confidence_match_does_not_adapt_face(self):
         url = reverse("checkin")
-        # Masofa 0.48 > 0.42: davomat o'tadi, lekin bazadagi yuz o'zgarmaydi
-        r = self._post_json(url, {"descriptor": _desc(1.48), "liveness": LIVE_LIVENESS}).json()
+        # Masofa 0.45 > 0.42 (lekin < 0.59 va farq 0.10 >= 0.05): davomat o'tadi, lekin bazadagi yuz o'zgarmaydi
+        r = self._post_json(url, {"descriptor": _desc(1.45), "liveness": LIVE_LIVENESS}).json()
         self.assertTrue(r["ok"])
         self.s2.refresh_from_db()
         self.assertAlmostEqual(self.s2.face[0], 1.0, places=5)
+        self.assertEqual(self.s2.face_adapt_count, 0)
+        self.assertIsNone(self.s2.face_updated_at)

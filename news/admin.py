@@ -180,11 +180,14 @@ class DarsJadvaliAdmin(TeacherScopedAdmin):
 
 @admin.register(Student)
 class StudentAdmin(TeacherScopedAdmin):
-    list_display = ("full_name", "group", "created_by", "pin", "face_status", "is_active")
+    list_display = (
+        "full_name", "group", "created_by", "pin", "face_status",
+        "face_adapt_count", "face_updated_at", "is_active",
+    )
     list_filter = (("group", admin.RelatedOnlyFieldListFilter), "is_active")
     search_fields = ("full_name", "pin")
     exclude = ("face",)  # biometrik ma'lumot qo'lda tahrirlanmaydi
-    readonly_fields = ("face_status", "enroll_link", "created_by")
+    readonly_fields = ("face_status", "face_adapt_count", "face_updated_at", "enroll_link", "created_by")
     own_groups_field = "group"
 
     def scope_q(self, teacher):
