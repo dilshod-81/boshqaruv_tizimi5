@@ -56,9 +56,19 @@ h1 { margin: 0; font-size: 1.55rem; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .cam-card-head .cam-room {
-  width: 96px; flex: 0 0 96px; padding: 4px 8px; border-radius: 7px;
+  width: 84px; flex: 0 0 84px; padding: 4px 8px; border-radius: 7px;
   border: 1px solid #334155; background: #0f172a; color: #e5e7eb; font: inherit; font-size: .84rem;
 }
+.cam-card-head .cam-role {
+  flex: 0 0 auto; width: auto; max-width: 112px;
+}
+.cam-presence-badge {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: .82rem; color: #cbd5e1; background: #0f172a;
+  border: 1px solid #334155; border-radius: 8px; padding: 4px 10px;
+}
+.cam-presence-badge strong { color: #4ade80; }
+.cam-presence-badge .out-cnt { color: #fbbf24; font-weight: 600; }
 .cam-mirror-lbl {
   display: inline-flex; align-items: center; gap: 4px; color: #cbd5e1; cursor: pointer; white-space: nowrap; flex-shrink: 0;
 }

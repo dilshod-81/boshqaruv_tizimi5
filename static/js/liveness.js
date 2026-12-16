@@ -95,7 +95,7 @@
     return { patch: gray, diff: total / gray.length };
   }
 
-  // To'liq kadrda yuzni o'rab turgan telefon ramkasi (chap+o'ng yoki tepa+past parallel chiziqlar) ni aniqlash
+  // To'liq kadrda yuzni o'rab turgan telefon ramkasini aniqlash
   function detectPhoneScreen(videoEl, box, fullCtx) {
     if (!videoEl || !fullCtx || !videoEl.videoWidth || !videoEl.videoHeight) return false;
     const W = 120;
@@ -123,43 +123,68 @@
     const hLen = Math.max(12, cMax - cMin + 1);
 
     const EDGE_THRESH = 22;
-    const FRAC = 0.65;
+    const FRAC = 0.45;
 
-    function findVertEdge(colStart, colEnd) {
+    function findVertEdge(colStart, colEnd, faceStart, faceEnd, faceSize, fromLeft) {
+      let best = -1;
+      let bestScore = 0;
       for (let c = colStart; c <= colEnd; c++) {
+        const distance = fromLeft ? faceStart - c : c - faceEnd;
+        if (distance < faceSize * 0.25 || distance > faceSize * 1.5) continue;
         let hits = 0;
         for (let r = rMin; r <= rMax; r++) {
           if (Math.abs(g[r * W + (c + 1)] - g[r * W + (c - 1)]) >= EDGE_THRESH) hits++;
         }
-        if (hits / vLen >= FRAC) return c;
+        const score = hits / vLen;
+        if (score >= FRAC && score > bestScore) {
+          best = c;
+          bestScore = score;
+        }
       }
-      return -1;
+      return best;
     }
 
-    function findHorizEdge(rowStart, rowEnd) {
+    function findHorizEdge(rowStart, rowEnd, faceStart, faceEnd, faceSize, fromTop) {
+      let best = -1;
+      let bestScore = 0;
       for (let r = rowStart; r <= rowEnd; r++) {
+        const distance = fromTop ? faceStart - r : r - faceEnd;
+        if (distance < faceSize * 0.25 || distance > faceSize * 1.5) continue;
         let hits = 0;
         for (let c = cMin; c <= cMax; c++) {
           if (Math.abs(g[(r + 1) * W + c] - g[(r - 1) * W + c]) >= EDGE_THRESH) hits++;
         }
-        if (hits / hLen >= FRAC) return r;
+        const score = hits / hLen;
+        if (score >= FRAC && score > bestScore) {
+          best = r;
+          bestScore = score;
+        }
       }
-      return -1;
+      return best;
     }
 
-    const leftC = findVertEdge(2, fx1 - 2);
-    const rightC = findVertEdge(fx2 + 2, W - 3);
-    if (leftC >= 0 && rightC >= 0 && rightC - leftC <= W * 0.82) {
-      return true;
+    const faceWidth = Math.max(1, fx2 - fx1);
+    const faceHeight = Math.max(1, fy2 - fy1);
+    const leftC = findVertEdge(2, fx1 - 2, fx1, fx2, faceWidth, true);
+    const rightC = findVertEdge(fx2 + 2, W - 3, fx1, fx2, faceWidth, false);
+    const topR = findHorizEdge(2, fy1 - 2, fy1, fy2, faceHeight, true);
+    const botR = findHorizEdge(fy2 + 2, H - 3, fy1, fy2, faceHeight, false);
+
+    const edges = [leftC, rightC, topR, botR].filter((v) => v >= 0).length;
+    if (edges < 3) return false;
+
+    if (leftC >= 0 && rightC >= 0) {
+      const frameWidth = rightC - leftC;
+      const widthRatio = frameWidth / faceWidth;
+      if (widthRatio < 1.15 || widthRatio > 5.0) return false;
+    }
+    if (topR >= 0 && botR >= 0) {
+      const frameHeight = botR - topR;
+      const heightRatio = frameHeight / faceHeight;
+      if (heightRatio < 1.15 || heightRatio > 5.0) return false;
     }
 
-    const topR = findHorizEdge(2, fy1 - 2);
-    const botR = findHorizEdge(fy2 + 2, H - 3);
-    if (topR >= 0 && botR >= 0 && botR - topR <= H * 0.85) {
-      return true;
-    }
-
-    return false;
+    return true;
   }
 
   function secondMax(arr) {
@@ -188,7 +213,24 @@
 
   function evaluateTrackLiveness(track, strict) {
     const n = track.ears.length;
-    if (track.screenHits >= 2) {
+    if (!strict) {
+      if (n < 2) {
+        return { passed: false, spoof: false, reason: "", payload: null };
+      }
+      return {
+        passed: true,
+        spoof: false,
+        reason: "",
+        payload: {
+          frames: n,
+          static_photo: false,
+          screen_detected: false,
+          strict: false,
+        },
+      };
+    }
+
+    if (track.screenHits >= 3) {
       return {
         passed: false,
         spoof: true,
@@ -197,7 +239,7 @@
           frames: n,
           screen_detected: true,
           static_photo: false,
-          strict: !!strict,
+          strict: true,
         },
       };
     }
@@ -216,20 +258,11 @@
     const avgPixelDiff = track.pixelDiffs.length
       ? track.pixelDiffs.reduce((a, b) => a + b, 0) / track.pixelDiffs.length
       : 5;
-    const staticPixel = track.pixelDiffs.length >= 3 && avgPixelDiff < 0.35;
-    const staticGeometry = earDelta < 0.018 && marDelta < 0.018 && yawDelta < 0.030 && pitchDelta < 0.030;
-    const staticPhoto = staticPixel || (n >= 8 && staticGeometry && !blink);
+    const staticPixel = track.pixelDiffs.length >= 6 && avgPixelDiff < 0.20;
+    const staticGeometry = earDelta < 0.015 && marDelta < 0.015 && yawDelta < 0.025 && pitchDelta < 0.025;
+    const staticPhoto = staticPixel || (n >= 10 && staticGeometry && !blink);
 
-    let passed = false;
-    if (!staticPhoto) {
-      if (strict) {
-        passed = blink;
-      } else {
-        // Uzoq masofada ko'z piksel o'lchami kichik bo'lsa, 3D bosh burish/egish ham jonli deb qabul qilinadi
-        const headTurn3D = (yawDelta >= 0.095 || pitchDelta >= 0.085) && track.nonRigidMax >= 0.035;
-        passed = blink || headTurn3D;
-      }
-    }
+    const passed = !staticPhoto && blink;
 
     const payload = {
       frames: n,
@@ -241,7 +274,7 @@
       blink,
       static_photo: staticPhoto,
       screen_detected: false,
-      strict: !!strict,
+      strict: true,
     };
 
     return {
@@ -249,7 +282,7 @@
       spoof: !passed && (staticPhoto || n >= 16),
       reason: staticPhoto
         ? "Rasm aniqlandi! Ko'zingizni pirpirating"
-        : "Ko'zingizni pirpirating yoki boshingizni buring!",
+        : "Ko'zingizni pirpirating!",
       payload,
     };
   }
@@ -260,12 +293,13 @@
       this.strict = !!opts.strict;
       this.ttlMs = opts.ttlMs || 4500;
       this.cooldownMs = opts.cooldownMs || 90 * 60 * 1000; // dars tugash vaqti kelmasa, 90 daqiqa
-      this.retryMs = opts.retryMs || 3500;
+      this.retryMs = opts.retryMs || 2000;
       this.pendingTimeoutMs = opts.pendingTimeoutMs || 8000;
       this.nextId = 1;
       this.tracks = [];
       this.cameraKey = opts.cameraKey || "";
-      this.sightingCooldownMs = opts.sightingCooldownMs || 60 * 1000;
+      this.cameraRole = opts.cameraRole === "corridor" ? "corridor" : "classroom";
+      this.sightingCooldownMs = opts.sightingCooldownMs || 15 * 1000;
       this.sightingQueue = [];
       this.recentStudents = opts.sharedRecentStudents || new Map(); // studentId -> { expiresAt, name, label, descriptor, seenCameras }
 
@@ -281,11 +315,44 @@
     }
 
     setStrict(strict) {
-      this.strict = !!strict;
+      const next = !!strict;
+      if (this.strict === next) return;
+      this.strict = next;
+      for (const tr of this.tracks) {
+        if (tr.state === "spoof") {
+          tr.state = "collecting";
+          tr.screenHits = 0;
+          tr.label = this._collectingLabel();
+        }
+      }
+    }
+
+    _collectingLabel() {
+      if (this.cameraRole === "corridor") return "Koridor · kuzatilmoqda";
+      return this.strict ? "Ko'zingizni pirpirating" : "Aniqlanmoqda...";
     }
 
     setCameraKey(cameraKey) {
       this.cameraKey = cameraKey || "";
+    }
+
+    setCameraRole(cameraRole) {
+      this.cameraRole = cameraRole === "corridor" ? "corridor" : "classroom";
+    }
+
+    _queueSightingIfDue(tr, rec, now) {
+      if (!this.cameraKey || !rec) return;
+      if (!rec.seenCameras) rec.seenCameras = new Map();
+      const lastCamAt = rec.seenCameras.get(this.cameraKey) || 0;
+      if (now - lastCamAt >= this.sightingCooldownMs) {
+        rec.seenCameras.set(this.cameraKey, now);
+        this.sightingQueue.push({
+          track_id: tr.id,
+          descriptor: tr.avgDesc.slice(),
+          sight_only: true,
+          camera_role: this.cameraRole,
+        });
+      }
     }
 
     reset(clearRecent) {
@@ -330,8 +397,12 @@
       const usedIds = new Set();
       for (const det of detections) {
         const feat = extractFeatures(det);
-        const patchRes = samplePatchDiff(videoEl, feat.box, null, this.scratchCtx);
-        const hasScreen = detectPhoneScreen(videoEl, feat.box, this.fullCtx);
+        const patchRes = this.strict
+          ? samplePatchDiff(videoEl, feat.box, null, this.scratchCtx)
+          : { patch: null, diff: 10 };
+        const hasScreen = this.strict
+          ? detectPhoneScreen(videoEl, feat.box, this.fullCtx)
+          : false;
         let tr = this._matchTrack(det, usedIds);
 
         if (!tr) {
@@ -354,7 +425,7 @@
             pixelDiffs: [],
             screenHits: hasScreen ? 1 : 0,
             state: "collecting",
-            label: "Ko'zingizni pirpirating",
+            label: this._collectingLabel(),
             studentId: null,
             lastSeen: now,
             lastAttemptAt: 0,
@@ -362,25 +433,29 @@
           };
           this.tracks.push(tr);
         } else {
-          if (hasScreen) {
-            tr.screenHits = Math.min(tr.screenHits + 1, 5);
-          } else if (tr.screenHits > 0) {
-            tr.screenHits--;
+          if (this.strict) {
+            if (hasScreen) {
+              tr.screenHits = Math.min(tr.screenHits + 1, 5);
+            } else if (tr.screenHits > 0) {
+              tr.screenHits--;
+            }
+
+            const pCheck = samplePatchDiff(videoEl, feat.box, tr.prevPatch, this.scratchCtx);
+            if (pCheck.patch) {
+              tr.prevPatch = pCheck.patch;
+              tr.pixelDiffs.push(pCheck.diff);
+              if (tr.pixelDiffs.length > 15) tr.pixelDiffs.shift();
+            }
+          } else {
+            tr.screenHits = 0;
           }
 
-          const pCheck = samplePatchDiff(videoEl, feat.box, tr.prevPatch, this.scratchCtx);
-          if (pCheck.patch) {
-            tr.prevPatch = pCheck.patch;
-            tr.pixelDiffs.push(pCheck.diff);
-            if (tr.pixelDiffs.length > 15) tr.pixelDiffs.shift();
-          }
-
-          // Rasm/telefon kameraga yaqinlashtirilganda yoki qattiq siljitilganda tiklanish
+          // Rasm/telefon kameraga juda keskin yaqinlashtirilganda yoki siljitilganda tiklanish
           const cx = feat.box.x + feat.box.width / 2;
           const cy = feat.box.y + feat.box.height / 2;
           const widthRatio = Math.abs(feat.box.width - tr.prevWidth) / Math.max(tr.prevWidth, 1);
           const moveRatio = Math.hypot(cx - tr.prevCx, cy - tr.prevCy) / Math.max(feat.box.width, 1);
-          const unstable = widthRatio > 0.085 || moveRatio > 0.14;
+          const unstable = this.strict && (widthRatio > 0.25 || moveRatio > 0.35);
 
           tr.prevWidth = feat.box.width;
           tr.avgEyeDist = tr.avgEyeDist * 0.7 + feat.eyeDist * 0.3;
@@ -389,6 +464,8 @@
           tr.box = feat.box;
           tr.lastSeen = now;
           tr.descsCount = Math.min(tr.descsCount + 1, 10);
+          tr.frameWidth = videoEl.videoWidth;
+          tr.frameHeight = videoEl.videoHeight;
           const w = 1 / tr.descsCount;
           for (let i = 0; i < 128; i++) {
             tr.avgDesc[i] = tr.avgDesc[i] * (1 - w) + det.descriptor[i] * w;
@@ -421,9 +498,12 @@
 
         if (tr.state === "marked" && tr.studentId) {
           const rec = this.recentStudents.get(tr.studentId);
-          if (rec && now < rec.expiresAt) continue;
+          if (rec && now < rec.expiresAt) {
+            this._queueSightingIfDue(tr, rec, now);
+            continue;
+          }
           tr.state = "collecting";
-          tr.label = "Ko'zingizni pirpirating";
+          tr.label = this._collectingLabel();
         }
 
         // Shu darsda allaqachon o'tgan talaba kadrdan chiqib qayta kirsa ham qayta so'rov yubormaymiz
@@ -445,18 +525,7 @@
             tr.state = "marked";
             tr.studentId = knownSid;
             tr.label = `${knownRec.name} ✓ O'tgan`;
-            if (this.cameraKey) {
-              if (!knownRec.seenCameras) knownRec.seenCameras = new Map();
-              const lastCamAt = knownRec.seenCameras.get(this.cameraKey) || 0;
-              if (now - lastCamAt >= this.sightingCooldownMs) {
-                knownRec.seenCameras.set(this.cameraKey, now);
-                this.sightingQueue.push({
-                  track_id: tr.id,
-                  descriptor: tr.avgDesc.slice(),
-                  sight_only: true,
-                });
-              }
-            }
+            this._queueSightingIfDue(tr, knownRec, now);
             continue;
           }
         }
@@ -473,17 +542,38 @@
           continue;
         }
 
+        if (tr.state === "schedule_closed") {
+          if (now - tr.lastAttemptAt < this.retryMs) continue;
+          tr.state = "collecting";
+        }
+
+        if (this.cameraRole === "corridor") {
+          if (tr.descsCount >= 2) {
+            tr.state = "ready";
+            tr.livenessPayload = {
+              frames: tr.descsCount,
+              screen_detected: false,
+              static_photo: false,
+            };
+            tr.label = "Koridor · aniqlanmoqda...";
+          } else {
+            tr.state = "collecting";
+            tr.label = "Koridor · kuzatilmoqda";
+          }
+          continue;
+        }
+
         const evalRes = evaluateTrackLiveness(tr, this.strict);
         if (evalRes.passed) {
           tr.state = "ready";
           tr.livenessPayload = evalRes.payload;
-          tr.label = "Jonli ✓ Yuborilmoqda";
+          tr.label = this.strict ? "Jonli ✓ Yuborilmoqda" : "Yuborilmoqda...";
         } else if (evalRes.spoof) {
           tr.state = "spoof";
           tr.label = evalRes.reason || "Ko'zingizni yumib-oching!";
         } else {
           tr.state = "collecting";
-          tr.label = "Ko'zingizni pirpirating";
+          tr.label = this._collectingLabel();
         }
       }
 
@@ -497,11 +587,22 @@
       return ready.map((t) => {
         t.state = "pending";
         t.lastAttemptAt = now;
-        return {
+        const item = {
           track_id: t.id,
           descriptor: t.avgDesc,
           liveness: t.livenessPayload,
+          camera_role: this.cameraRole,
         };
+        const frameWidth = t.frameWidth || 0;
+        const frameHeight = t.frameHeight || 0;
+        const faceRatio = frameWidth && frameHeight
+          ? Math.max(t.box.width / frameWidth, t.box.height / frameHeight)
+          : 0;
+        item.distance_hint = faceRatio > 0 && faceRatio < 0.18;
+        if (this.cameraRole === "corridor") {
+          item.sight_only = true;
+        }
+        return item;
       });
     }
 
@@ -552,6 +653,10 @@
         } else if (r.spoof) {
           tr.state = "spoof";
           tr.label = r.error || "Rasm aniqlandi!";
+        } else if (r.schedule_closed) {
+          tr.state = "schedule_closed";
+          tr.label = "";
+          tr.lastAttemptAt = now;
         } else {
           tr.state = "error";
           tr.label = r.error || "Tanilmadi";
@@ -584,6 +689,7 @@
         ctx.strokeRect(drawX, y, width, height);
 
         const text = tr.label || "";
+        if (!text) continue;
         ctx.font = "600 14px system-ui, -apple-system, sans-serif";
         const textW = ctx.measureText(text).width;
         const padX = 8;
@@ -642,6 +748,20 @@
     return backend;
   }
 
+  function getCsrfToken() {
+    const cookie = document.cookie
+      .split(";")
+      .map((part) => part.trim())
+      .find((part) => part.startsWith("csrftoken="));
+    if (cookie) {
+      try {
+        return decodeURIComponent(cookie.slice("csrftoken=".length));
+      } catch (e) {}
+    }
+    const input = document.querySelector("[name=csrfmiddlewaretoken]");
+    return input ? input.value : "";
+  }
+
   function _detectorOpts(opts) {
     const cfg = opts || {};
     const faceapi = global.faceapi;
@@ -689,6 +809,7 @@
     getBackend,
     initBackend,
     loadModels,
+    getCsrfToken,
     detectFaces,
     detectSingleFace,
     isVirtualCamera,

@@ -20,6 +20,16 @@
     <div class="stat-num stat-excused">{{ excused_count }}</div>
     <div class="muted">Sababli</div>
   </div>
+  {% if in_room_count or out_room_count %}
+  <div class="panel stat-card">
+    <div class="stat-num stat-came">{{ in_room_count }}</div>
+    <div class="muted">Hozir sinfda</div>
+  </div>
+  <div class="panel stat-card">
+    <div class="stat-num stat-excused">{{ out_room_count }}</div>
+    <div class="muted">Tashqarida</div>
+  </div>
+  {% endif %}
 </div>
 
 {# ---- shu kungi darslar ---- #}
@@ -59,6 +69,42 @@
   </table>
 </div>
 {% endif %}
+
+<h2>Dars vaqtida chiqish va qaytishlar ({{ movement_list|length }})</h2>
+<div class="panel tablewrap mb-16">
+  {% if movement_list %}
+  <table>
+    <tr>
+      <th>F.I.SH.</th>
+      <th>Guruh</th>
+      <th>Xona</th>
+      <th>Holat</th>
+      <th>Manba</th>
+      <th>Tashqarida</th>
+      <th>Vaqt</th>
+    </tr>
+    {% for m in movement_list %}
+    <tr {% if m.event == "left" %}class="row-excused"{% endif %}>
+      <td>{{ m.student.full_name }}</td>
+      <td>{{ m.student.group.name|default:"-" }}</td>
+      <td>{{ m.room|default:"-" }}</td>
+      <td>
+        {% if m.event == "left" %}
+          <strong class="txt-excused">Chiqdi</strong>
+        {% else %}
+          <strong class="ok">Qaytdi</strong>
+        {% endif %}
+      </td>
+      <td>{{ m.get_source_display }}</td>
+      <td>{% if m.duration_seconds %}{{ m.duration_minutes }} daq{% else %}-{% endif %}</td>
+      <td>{{ m.occurred_at|time:"H:i" }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">Bu kunda chiqish-qaytish qayd etilmagan.</p>
+  {% endif %}
+</div>
 
 {# ---- guruhlar xulosasi ---- #}
 {% if group_rows %}

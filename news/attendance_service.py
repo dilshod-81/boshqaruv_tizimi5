@@ -7,11 +7,14 @@ from django.db.models import Q
 from django.utils import timezone
 
 from .models import (
-    Attendance, CameraSighting, Dars, DarsJadvali, Sababli, Student, WrongRoomSighting,
+    Attendance, CameraSighting, Dars, DarsJadvali, Sababli, Student,
+    StudentMovementEvent, StudentPresence, WrongRoomSighting,
 )
 
 # settings.py da o'zgartirish mumkin
 EARLY_MINUTES = getattr(settings, "ATT_EARLY_MINUTES", 15)  # dars boshlanishidan oldin qabul
+CLASSROOM_ABSENCE_TIMEOUT_SECONDS = getattr(settings, "CLASSROOM_ABSENCE_TIMEOUT_SECONDS", 60)
+MIN_REENTRY_SECONDS = getattr(settings, "CLASSROOM_REENTRY_MIN_SECONDS", 4)
 
 
 def _aware(day, t):
@@ -19,14 +22,13 @@ def _aware(day, t):
 
 
 def active_slots(group, day):
-    """Guruhning shu kundagi jadval qatorlari (faol semestr ichida)."""
-    return DarsJadvali.objects.filter(
-        group=group,
-        weekday=day.weekday(),
-        semester__is_active=True,
-        semester__start_date__lte=day,
-        semester__end_date__gte=day,
-    ).select_related("group", "teacher").order_by("start_time")
+    """Guruhning shu kundagi jadval qatorlari (faol semestr va muddat ichida)."""
+    return (
+        DarsJadvali.objects.for_day(day)
+        .filter(group=group)
+        .select_related("group", "teacher")
+        .order_by("start_time")
+    )
 
 
 def find_current_slot(group, now):
@@ -148,10 +150,14 @@ def mark_attendance(student, now=None, camera_room=""):
     if group is None:
         return {"ok": False, "error": "Talaba birorta guruhga biriktirilmagan"}
 
-    # Jadvali umuman kiritilmagan guruh: kuniga bir marta
+    # Jadvali umuman kiritilmagan guruh: kuniga bir marta.
+    # Agar guruhga faol semestrda jadval kiritilgan bo'lsa (hatto muddati tugagan bo'lsa ham),
+    # jadvalsiz kunlik davomatga tushib qolmaydi.
     if not DarsJadvali.objects.filter(
-        group=group, semester__is_active=True,
-        semester__start_date__lte=day, semester__end_date__gte=day,
+        group=group,
+        semester__is_active=True,
+        semester__start_date__lte=day,
+        semester__end_date__gte=day,
     ).exists():
         att, created = _get_or_create_attendance(student, day, lesson=None)
         return _result(att, student, not created)
@@ -165,7 +171,7 @@ def mark_attendance(student, now=None, camera_room=""):
             f"Hozir guruhingizning darsi yo'q. Bugungi dars: {times}"
             if times else "Bugun guruhingizda dars yo'q"
         )
-        return {"ok": False, "error": msg}
+        return {"ok": False, "schedule_closed": True, "error": msg}
 
     lesson = get_or_create_lesson(slot, day)
     cam_room = _clean_room(camera_room)
@@ -208,6 +214,345 @@ def mark_attendance(student, now=None, camera_room=""):
     att, created = _get_or_create_attendance(student, day, lesson=lesson)
     WrongRoomSighting.objects.filter(student=student, lesson=lesson).delete()
     return _result(att, student, not created, lesson)
+
+
+def _resolve_active_lesson_for_student(student, now):
+    """Talabaning hozirgi darsini va kutilgan xonasini aniqlaydi -> (lesson, expected_room, is_open)."""
+    group = student.group
+    if group is None:
+        return None, "", False
+    day = timezone.localdate(now)
+    has_schedule = DarsJadvali.objects.filter(
+        group=group,
+        semester__is_active=True,
+        semester__start_date__lte=day,
+        semester__end_date__gte=day,
+    ).exists()
+    if not has_schedule:
+        return None, "", True
+    slot = find_current_slot(group, now)
+    if slot is None:
+        return None, "", False
+    return get_or_create_lesson(slot, day), _clean_room(slot.room), True
+
+
+def _current_schedule_slots(day, now, room=""):
+    """Hozirgi jadval oralig'idagi dars qatorlarini qaytaradi."""
+    clean_room = _clean_room(room)
+    slots = DarsJadvali.objects.for_day(day).select_related("group")
+    if clean_room:
+        slots = slots.filter(room__iexact=clean_room)
+
+    current = []
+    for slot in slots:
+        opens = _aware(day, slot.start_time) - timedelta(minutes=EARLY_MINUTES)
+        closes = _aware(day, slot.end_time)
+        if opens <= now < closes:
+            current.append(slot)
+    return current
+
+
+def _current_lesson_ids(day, now, room=""):
+    """Hozirgi jadval oralig'idagi mavjud Dars yozuvlari IDlarini qaytaradi."""
+    lesson_ids = []
+    for slot in _current_schedule_slots(day, now, room):
+        lesson_id = (
+            Dars.objects.filter(
+                group=slot.group,
+                date=day,
+                start_time=slot.start_time,
+            )
+            .values_list("pk", flat=True)
+            .first()
+        )
+        if lesson_id:
+            lesson_ids.append(lesson_id)
+    return lesson_ids
+
+
+def update_student_presence(
+    student,
+    camera_role="classroom",
+    camera_name="",
+    camera_room="",
+    now=None,
+    allow_create=True,
+):
+    """Sinf va koridor kameralari asosida talabaning chiqib-qaytish holatini yangilaydi."""
+    now = now or timezone.now()
+    day = timezone.localdate(now)
+    role = "corridor" if camera_role == "corridor" else "classroom"
+    cam_name = _clean_room(camera_name)[:60] or ("Koridor" if role == "corridor" else "Sinf kamerasi")
+    cam_room = _clean_room(camera_room)[:50]
+
+    lesson, expected_room, is_open = _resolve_active_lesson_for_student(student, now)
+    if not is_open:
+        return None
+
+    qs = StudentPresence.objects.filter(student=student)
+    if lesson is not None:
+        presence = qs.filter(lesson=lesson).first()
+    else:
+        presence = qs.filter(date=day, lesson__isnull=True).first()
+
+    if role == "corridor":
+        if presence is None:
+            return None
+        if presence.status == StudentPresence.STATUS_IN:
+            presence.status = StudentPresence.STATUS_OUT
+            presence.last_out_at = now
+            presence.exit_count += 1
+            presence.save(update_fields=["status", "last_out_at", "exit_count"])
+            StudentMovementEvent.objects.create(
+                student=student,
+                lesson=lesson,
+                date=day,
+                event=StudentMovementEvent.EVENT_LEFT,
+                source=StudentMovementEvent.SOURCE_CORRIDOR,
+                room=cam_room or presence.room,
+                camera_name=cam_name,
+                occurred_at=now,
+            )
+            return {
+                "student_id": student.pk,
+                "name": student.full_name,
+                "status": StudentPresence.STATUS_OUT,
+                "event": StudentMovementEvent.EVENT_LEFT,
+                "source": StudentMovementEvent.SOURCE_CORRIDOR,
+                "room": presence.room,
+                "time": timezone.localtime(now).strftime("%H:%M"),
+            }
+        return {
+            "student_id": student.pk,
+            "name": student.full_name,
+            "status": StudentPresence.STATUS_OUT,
+            "event": None,
+            "room": presence.room,
+        }
+
+    # Sinf kamerasi: boshqa xonada ko'rinsa "sinfda" deb belgilamaymiz
+    if expected_room and cam_room and cam_room.casefold() != expected_room.casefold():
+        return None
+
+    room_label = (cam_room or expected_room)[:50]
+
+    if presence is None:
+        if not allow_create:
+            return None
+        try:
+            presence = StudentPresence.objects.create(
+                student=student,
+                lesson=lesson,
+                date=day,
+                room=room_label,
+                status=StudentPresence.STATUS_IN,
+                last_in_seen_at=now,
+            )
+        except IntegrityError:
+            presence = (
+                qs.filter(lesson=lesson).first()
+                if lesson is not None
+                else qs.filter(date=day, lesson__isnull=True).first()
+            )
+            if presence is None:
+                return None
+        StudentMovementEvent.objects.create(
+            student=student,
+            lesson=lesson,
+            date=day,
+            event=StudentMovementEvent.EVENT_ENTERED,
+            source=StudentMovementEvent.SOURCE_CLASSROOM,
+            room=presence.room,
+            camera_name=cam_name,
+            occurred_at=now,
+        )
+        return {
+            "student_id": student.pk,
+            "name": student.full_name,
+            "status": StudentPresence.STATUS_IN,
+            "event": StudentMovementEvent.EVENT_ENTERED,
+            "source": StudentMovementEvent.SOURCE_CLASSROOM,
+            "room": presence.room,
+            "time": timezone.localtime(now).strftime("%H:%M"),
+        }
+
+    if presence.status == StudentPresence.STATUS_IN:
+        update_fields = []
+        if (now - presence.last_in_seen_at).total_seconds() >= 5:
+            presence.last_in_seen_at = now
+            update_fields.append("last_in_seen_at")
+        if not presence.room and room_label:
+            presence.room = room_label
+            update_fields.append("room")
+        if update_fields:
+            presence.save(update_fields=update_fields)
+        return {
+            "student_id": student.pk,
+            "name": student.full_name,
+            "status": StudentPresence.STATUS_IN,
+            "event": None,
+            "room": presence.room,
+        }
+
+    if presence.last_out_at and (now - presence.last_out_at).total_seconds() < MIN_REENTRY_SECONDS:
+        return {
+            "student_id": student.pk,
+            "name": student.full_name,
+            "status": StudentPresence.STATUS_OUT,
+            "event": None,
+            "room": presence.room,
+        }
+
+    away_secs = max(0, int((now - presence.last_out_at).total_seconds())) if presence.last_out_at else 0
+    presence.status = StudentPresence.STATUS_IN
+    presence.last_in_seen_at = now
+    presence.away_seconds_total += away_secs
+    update_fields = ["status", "last_in_seen_at", "away_seconds_total"]
+    if not presence.room and room_label:
+        presence.room = room_label
+        update_fields.append("room")
+    presence.save(update_fields=update_fields)
+
+    StudentMovementEvent.objects.create(
+        student=student,
+        lesson=lesson,
+        date=day,
+        event=StudentMovementEvent.EVENT_RETURNED,
+        source=StudentMovementEvent.SOURCE_CLASSROOM,
+        room=presence.room,
+        camera_name=cam_name,
+        duration_seconds=away_secs,
+        occurred_at=now,
+    )
+    return {
+        "student_id": student.pk,
+        "name": student.full_name,
+        "status": StudentPresence.STATUS_IN,
+        "event": StudentMovementEvent.EVENT_RETURNED,
+        "source": StudentMovementEvent.SOURCE_CLASSROOM,
+        "away_seconds": away_secs,
+        "room": presence.room,
+        "time": timezone.localtime(now).strftime("%H:%M"),
+    }
+
+
+def mark_stale_classroom_absences(room="", camera_name="", now=None, timeout_seconds=None):
+    """Koridor kamerasi o'tkazib yuborsa, sinf kamerasida uzoq ko'rinmaganlarni Chiqdi deb belgilaydi."""
+    now = now or timezone.now()
+    day = timezone.localdate(now)
+    timeout = CLASSROOM_ABSENCE_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
+    cutoff = now - timedelta(seconds=timeout)
+    clean_room = _clean_room(room)
+    cam_name = _clean_room(camera_name)[:60] or "Sinf kamerasi"
+
+    lesson_ids = _current_lesson_ids(day, now, clean_room)
+    if not lesson_ids:
+        return []
+
+    qs = (
+        StudentPresence.objects.filter(
+            date=day,
+            status=StudentPresence.STATUS_IN,
+            last_in_seen_at__lt=cutoff,
+        )
+        .filter(lesson_id__in=lesson_ids)
+        .select_related("student", "lesson")
+    )
+
+    if clean_room:
+        qs = qs.filter(room__iexact=clean_room)
+
+    events = []
+    for presence in qs:
+        presence.status = StudentPresence.STATUS_OUT
+        presence.last_out_at = now
+        presence.exit_count += 1
+        presence.save(update_fields=["status", "last_out_at", "exit_count"])
+        ev = StudentMovementEvent.objects.create(
+            student=presence.student,
+            lesson=presence.lesson,
+            date=day,
+            event=StudentMovementEvent.EVENT_LEFT,
+            source=StudentMovementEvent.SOURCE_TIMEOUT,
+            room=presence.room,
+            camera_name=cam_name,
+            occurred_at=now,
+        )
+        events.append({
+            "id": ev.pk,
+            "student_id": presence.student_id,
+            "name": presence.student.full_name,
+            "event": ev.event,
+            "source": ev.source,
+            "room": presence.room,
+            "time": timezone.localtime(now).strftime("%H:%M"),
+        })
+    return events
+
+
+def get_room_presence_stats(room="", now=None):
+    """Xonadagi joriy talabalar soni, tashqaridagilar va oxirgi chiqish-qaytishlarni qaytaradi."""
+    now = now or timezone.now()
+    day = timezone.localdate(now)
+    clean_room = _clean_room(room)
+    current_slots = _current_schedule_slots(day, now, clean_room)
+    current_lesson_ids = _current_lesson_ids(day, now, clean_room)
+
+    pres_qs = StudentPresence.objects.filter(
+        date=day,
+        lesson_id__in=current_lesson_ids,
+    )
+    if clean_room:
+        pres_qs = pres_qs.filter(room__iexact=clean_room)
+
+    in_room = pres_qs.filter(status=StudentPresence.STATUS_IN).count()
+    out_count = pres_qs.filter(status=StudentPresence.STATUS_OUT).count()
+
+    # Shu xonada hozir darsi bor guruh(lar)ning jami talabalari
+    active_group_ids = set()
+    for slot in current_slots:
+        active_group_ids.add(slot.group_id)
+
+    group_total = (
+        Student.objects.filter(is_active=True, group_id__in=active_group_ids).count()
+        if active_group_ids else 0
+    )
+
+    events_qs = (
+        StudentMovementEvent.objects.filter(
+            date=day,
+            event__in=[StudentMovementEvent.EVENT_LEFT, StudentMovementEvent.EVENT_RETURNED],
+        )
+        .filter(lesson_id__in=current_lesson_ids)
+        .select_related("student")
+        .order_by("-occurred_at", "-id")
+    )
+    if clean_room:
+        events_qs = events_qs.filter(room__iexact=clean_room)
+
+    recent_events = [
+        {
+            "id": ev.pk,
+            "student_id": ev.student_id,
+            "name": ev.student.full_name,
+            "event": ev.event,
+            "source": ev.source,
+            "room": ev.room,
+            "duration_seconds": ev.duration_seconds,
+            "time": timezone.localtime(ev.occurred_at).strftime("%H:%M"),
+        }
+        for ev in events_qs[:10]
+    ]
+
+    return {
+        "room": clean_room,
+        "in_room": in_room,
+        "out": out_count,
+        "marked": in_room + out_count,
+        "group_total": group_total,
+        "recent_events": recent_events,
+        "schedule_closed": not current_lesson_ids,
+    }
 
 
 def finalize_lesson(lesson, now=None):

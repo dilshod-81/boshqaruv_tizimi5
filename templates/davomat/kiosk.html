@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Davomat kioski — Video oqimi</title>
-<link rel="stylesheet" href="{% static 'css/kiosk.css' %}?v=4">
+<link rel="stylesheet" href="{% static 'css/kiosk.css' %}?v=5">
 </head>
 <body>
   <header class="kiosk-head">
@@ -60,13 +60,14 @@
 
 <div id="cfg" hidden
      data-profile-url="{% url 'profile' %}"
-     data-checkin-url="{% url 'checkin' %}"></div>
+     data-checkin-url="{% url 'checkin' %}"
+     data-presence-url="{% url 'kiosk_presence' %}"></div>
 <datalist id="roomOptions">
   {% for rm in rooms %}<option value="{{ rm }}">{% endfor %}
 </datalist>
 
 <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js"></script>
-<script src="{% static 'js/liveness.js' %}?v=13"></script>
-<script src="{% static 'js/kiosk.js' %}?v=15"></script>
+<script src="{% static 'js/liveness.js' %}?v=23"></script>
+<script src="{% static 'js/kiosk.js' %}?v=22"></script>
 </body>
 </html>

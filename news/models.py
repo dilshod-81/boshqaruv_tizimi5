@@ -62,6 +62,23 @@ class Semestr(models.Model):
             raise ValidationError("Tugash sanasi boshlanish sanasidan oldin bo'lishi mumkin emas.")
 
 
+class DarsJadvaliQuerySet(models.QuerySet):
+    def active_on(self, day):
+        """Shu sanada (faol semestr va muddat oralig'ida) amal qiladigan jadval qatorlari."""
+        return self.filter(
+            semester__is_active=True,
+            semester__start_date__lte=day,
+            semester__end_date__gte=day,
+        ).filter(
+            Q(valid_from__isnull=True) | Q(valid_from__lte=day),
+            Q(valid_until__isnull=True) | Q(valid_until__gte=day),
+        )
+
+    def for_day(self, day):
+        """Shu kun (hafta kuni + faol semestr + muddat) darslari."""
+        return self.active_on(day).filter(weekday=day.weekday())
+
+
 class DarsJadvali(models.Model):
     """Haftalik jadval: qaysi guruh, qaysi kuni, qaysi vaqtda dars oladi (bir semestr uchun)."""
     WEEKDAYS = [
@@ -87,9 +104,19 @@ class DarsJadvali(models.Model):
     weekday = models.PositiveSmallIntegerField("Hafta kuni", choices=WEEKDAYS)
     start_time = models.TimeField("Boshlanish vaqti")
     end_time = models.TimeField("Tugash vaqti")
+    valid_from = models.DateField(
+        "Boshlanish sanasi", null=True, blank=True,
+        help_text="Bo'sh qoldirilsa, semestr boshidan amal qiladi.",
+    )
+    valid_until = models.DateField(
+        "Tugash sanasi", null=True, blank=True,
+        help_text="Bo'sh qoldirilsa, semestr oxirigacha amal qiladi.",
+    )
     subject = models.CharField("Fan", max_length=150, blank=True)
     room = models.CharField("Xona", max_length=50, blank=True)
     tur = models.CharField("Dars turi", max_length=10, choices=TURLAR, default="amaliy")
+
+    objects = DarsJadvaliQuerySet.as_manager()
 
     class Meta:
         verbose_name = "Dars jadvali"
@@ -99,17 +126,36 @@ class DarsJadvali(models.Model):
     def __str__(self):
         return f"{self.group} | {self.get_weekday_display()} {self.start_time:%H:%M}"
 
+    @property
+    def period_label(self):
+        if self.valid_from and self.valid_until:
+            if self.valid_from == self.valid_until:
+                return f"{self.valid_from:%d.%m.%Y}"
+            return f"{self.valid_from:%d.%m.%Y}–{self.valid_until:%d.%m.%Y}"
+        if self.valid_from:
+            return f"{self.valid_from:%d.%m.%Y} dan"
+        if self.valid_until:
+            return f"{self.valid_until:%d.%m.%Y} gacha"
+        return "Semestr bo'yi"
+
     def _overlapping(self):
-        """Shu semestr va kunda vaqti kesishadigan boshqa darslar."""
-        return DarsJadvali.objects.filter(
+        """Shu semestr, hafta kuni va amal qilish muddatida vaqti kesishadigan boshqa darslar."""
+        qs = DarsJadvali.objects.filter(
             semester_id=self.semester_id,
             weekday=self.weekday,
             start_time__lt=self.end_time,
             end_time__gt=self.start_time,
         ).exclude(pk=self.pk)
+        if self.valid_from:
+            qs = qs.filter(Q(valid_until__isnull=True) | Q(valid_until__gte=self.valid_from))
+        if self.valid_until:
+            qs = qs.filter(Q(valid_from__isnull=True) | Q(valid_from__lte=self.valid_until))
+        return qs
 
     def clean(self):
         super().clean()
+        if self.valid_from and self.valid_until and self.valid_until < self.valid_from:
+            raise ValidationError("Tugash sanasi boshlanish sanasidan oldin bo'lishi mumkin emas.")
         if not (self.start_time and self.end_time):
             return
         if self.end_time <= self.start_time:
@@ -160,6 +206,7 @@ class Student(models.Model):
     pin = models.CharField("PIN (zaxira)", max_length=10, unique=True, default=generate_pin)
     photo = models.ImageField("Rasm", upload_to="students/", null=True, blank=True)
     face = models.JSONField("Yuz ma'lumoti", null=True, blank=True)
+    face_samples = models.JSONField("Yuz namunalari", default=list, blank=True, editable=False)
     face_updated_at = models.DateTimeField("Yuz oxirgi yangilangan", null=True, blank=True, editable=False)
     face_adapt_count = models.PositiveIntegerField("Avtomatik yangilanishlar", default=0, editable=False)
     created_by = models.ForeignKey(
@@ -411,3 +458,100 @@ class CameraSighting(models.Model):
     def __str__(self):
         where = " · ".join(p for p in (self.room, self.camera_name) if p) or "Kamera"
         return f"{self.student} — {where} ({timezone.localtime(self.seen_at):%H:%M})"
+
+
+class StudentPresence(models.Model):
+    """Talabaning dars davomidagi joriy holati (sinfda / tashqarida)."""
+
+    STATUS_IN = "in_room"
+    STATUS_OUT = "out"
+    STATUS_CHOICES = [
+        (STATUS_IN, "Sinfda"),
+        (STATUS_OUT, "Tashqarida"),
+    ]
+
+    student = models.ForeignKey(
+        Student, on_delete=models.CASCADE, related_name="presences", verbose_name="O'quvchi"
+    )
+    lesson = models.ForeignKey(
+        Dars, on_delete=models.CASCADE, null=True, blank=True,
+        related_name="presences", verbose_name="Dars",
+    )
+    date = models.DateField("Sana", default=timezone.localdate, db_index=True)
+    room = models.CharField("Xona", max_length=50, blank=True, default="")
+    status = models.CharField("Holat", max_length=12, choices=STATUS_CHOICES, default=STATUS_IN)
+    last_in_seen_at = models.DateTimeField("Oxirgi sinfda ko'ringan", default=timezone.now)
+    last_out_at = models.DateTimeField("Oxirgi chiqqan vaqt", null=True, blank=True)
+    exit_count = models.PositiveIntegerField("Chiqishlar soni", default=0)
+    away_seconds_total = models.PositiveIntegerField("Jami tashqaridagi vaqt (sek)", default=0)
+
+    class Meta:
+        ordering = ["-last_in_seen_at"]
+        verbose_name = "Sinfdagi holat"
+        verbose_name_plural = "Sinfdagi holatlar"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["student", "lesson"],
+                condition=Q(lesson__isnull=False),
+                name="unique_presence_student_lesson",
+            ),
+            models.UniqueConstraint(
+                fields=["student", "date"],
+                condition=Q(lesson__isnull=True),
+                name="unique_presence_student_date_nolesson",
+            ),
+        ]
+        indexes = [models.Index(fields=["date", "room", "status"])]
+
+    def __str__(self):
+        return f"{self.student} — {self.get_status_display()} ({self.room or '-'})"
+
+
+class StudentMovementEvent(models.Model):
+    """Dars davomida talabaning sinfga kirishi, chiqib ketishi va qaytishi jurnali."""
+
+    EVENT_ENTERED = "entered"
+    EVENT_LEFT = "left"
+    EVENT_RETURNED = "returned"
+    EVENT_CHOICES = [
+        (EVENT_ENTERED, "Kirdi"),
+        (EVENT_LEFT, "Chiqdi"),
+        (EVENT_RETURNED, "Qaytdi"),
+    ]
+
+    SOURCE_CLASSROOM = "classroom"
+    SOURCE_CORRIDOR = "corridor"
+    SOURCE_TIMEOUT = "timeout"
+    SOURCE_CHOICES = [
+        (SOURCE_CLASSROOM, "Sinf kamerasi"),
+        (SOURCE_CORRIDOR, "Koridor kamerasi"),
+        (SOURCE_TIMEOUT, "Sinfda ko'rinmadi"),
+    ]
+
+    student = models.ForeignKey(
+        Student, on_delete=models.CASCADE, related_name="movement_events", verbose_name="O'quvchi"
+    )
+    lesson = models.ForeignKey(
+        Dars, on_delete=models.CASCADE, null=True, blank=True,
+        related_name="movement_events", verbose_name="Dars",
+    )
+    date = models.DateField("Sana", default=timezone.localdate, db_index=True)
+    event = models.CharField("Hodisa", max_length=12, choices=EVENT_CHOICES)
+    source = models.CharField("Manba", max_length=20, choices=SOURCE_CHOICES, default=SOURCE_CLASSROOM)
+    room = models.CharField("Xona", max_length=50, blank=True, default="")
+    camera_name = models.CharField("Kamera", max_length=60, blank=True, default="")
+    duration_seconds = models.PositiveIntegerField("Tashqaridagi davomiylik (sek)", default=0)
+    occurred_at = models.DateTimeField("Vaqt", default=timezone.now, db_index=True)
+
+    class Meta:
+        ordering = ["-occurred_at", "-id"]
+        verbose_name = "Chiqish-qaytish hodisasi"
+        verbose_name_plural = "Chiqish-qaytish hodisalari"
+        indexes = [models.Index(fields=["date", "student", "-occurred_at"])]
+
+    def __str__(self):
+        return f"{self.student} — {self.get_event_display()} ({timezone.localtime(self.occurred_at):%H:%M})"
+
+    @property
+    def duration_minutes(self):
+        return round(self.duration_seconds / 60, 1) if self.duration_seconds else 0

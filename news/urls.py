@@ -6,6 +6,7 @@ urlpatterns = [
     # kiosk (login kerak emas)
     path("", views.KioskView.as_view(), name="kiosk"),
     path("checkin/", views.CheckinView.as_view(), name="checkin"),
+    path("kiosk/presence/", views.KioskPresenceView.as_view(), name="kiosk_presence"),
 
     # ustoz/admin uchun video davomat (kamera + video fayl)
     path("video-attendance/", views.VideoAttendanceView.as_view(), name="video_attendance"),

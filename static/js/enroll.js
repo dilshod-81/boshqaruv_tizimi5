@@ -35,9 +35,12 @@ function stopCamera() {
 }
 
 // Serverga saqlash: kamera va rasm uchun umumiy
-async function save(descriptor, photoBlob) {
+async function save(descriptor, photoBlob, descriptors = null) {
   const fd = new FormData();
   fd.append("descriptor", JSON.stringify(descriptor));
+  if (Array.isArray(descriptors) && descriptors.length) {
+    fd.append("descriptors", JSON.stringify(descriptors));
+  }
   if (IS_STUDENT && photoBlob) fd.append("photo", photoBlob, "face.jpg");
   try {
     const res = await fetch(SAVE_URL, { method: "POST", headers: { "X-CSRFToken": csrf }, body: fd });
@@ -167,7 +170,7 @@ btn.addEventListener("click", async () => {
   }
 
   const blob = IS_STUDENT ? await snapshot() : null;
-  const r = await save(avg, blob);
+  const r = await save(avg, blob, descs);
   if (r.ok) {
     say("Saqlandi!", "ok");
     stopCamera();

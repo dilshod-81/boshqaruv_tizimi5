@@ -2,7 +2,7 @@
 (async () => {
   const MODEL_URL = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/model/";
   const PROCESS_URL = document.getElementById("vcfg").dataset.processUrl;
-  const csrf = document.querySelector("[name=csrfmiddlewaretoken]").value;
+  const csrf = window.DavomatLiveness.getCsrfToken();
 
   const groupSelect = document.getElementById("groupSelect");
   const modeCamBtn = document.getElementById("modeCamBtn");
@@ -46,22 +46,27 @@
   }
 
   function appendResultRow(r, camLabel) {
+    if (r.schedule_closed) return;
     const tr = document.createElement("tr");
     if (r.ok) {
-      if (r.already) return;
       const dedupKey = r.student_id
         ? `${r.student_id}:${r.lesson_id || r.lesson_start || "daily"}`
         : null;
       if (dedupKey && recordedStudents.has(dedupKey)) return;
       if (dedupKey) recordedStudents.add(dedupKey);
-      statNew++;
-      statNewEl.textContent = statNew;
+      if (!r.already) {
+        statNew++;
+        statNewEl.textContent = statNew;
+      }
       const groupInfo = camLabel ? `${r.group || "-"} (${camLabel})` : (r.group || "-");
+      const statusHtml = r.already
+        ? `<span class="muted">Avval belgilangan</span>`
+        : `<span class="ok">Keldi</span>`;
       tr.innerHTML =
         `<td>${esc(r.name)}</td>` +
         `<td>${esc(groupInfo)}</td>` +
         `<td>${esc(r.time || "-")}</td>` +
-        `<td><span class="ok">Keldi</span></td>`;
+        `<td>${statusHtml}</td>`;
     } else if (r.wrong_room) {
       const wrKey = `wr:${r.student_id}:${r.lesson_id || "0"}:${r.seen_room}`;
       if (recordedStudents.has(wrKey)) return;
@@ -102,6 +107,7 @@
   async function postBatch(payload) {
     const res = await fetch(PROCESS_URL, {
       method: "POST",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
       body: JSON.stringify(payload),
     });
@@ -215,7 +221,7 @@
       `<div class="v-cam-head">` +
         `<strong>${esc(title)}</strong>` +
         `<select aria-label="${esc(title)}"></select>` +
-        `<input type="text" class="v-cam-room" list="roomOptions" placeholder="Xona" maxlength="50" aria-label="${esc(title)} xonasi">` +
+        `<input type="text" class="v-cam-room" list="roomOptions" placeholder="Xona" maxlength="50" autocomplete="off" spellcheck="false" aria-label="${esc(title)} xonasi">` +
         `<label><input type="checkbox" checked> Oynali</label>` +
         `<button type="button" class="btn danger btn-sm" hidden>×</button>` +
       `</div>` +
@@ -242,7 +248,7 @@
       lastMsg: "",
       tracker: new window.DavomatLiveness.FaceTracker({
         strict: strictCheck.checked,
-        retryMs: 3000,
+        retryMs: 2000,
         sharedRecentStudents,
         cameraKey: title,
       }),
@@ -302,7 +308,11 @@
     if (!slot.active || slot.video.readyState < 2 || slot.video.videoWidth <= 0) return 0;
     const mirror = slot.mirrorCheck.checked;
     const t0 = performance.now();
-    const dets = await window.DavomatLiveness.detectFaces(slot.video, { minConfidence: 0.35, maxResults: 60 });
+    const dets = await window.DavomatLiveness.detectFaces(slot.video, {
+      minConfidence: 0.35,
+      maxResults: 60,
+      inputSize: 320,
+    });
     const elapsed = performance.now() - t0;
 
     slot.tracker.update(dets, slot.video);
@@ -346,9 +356,11 @@
         const liveResults = results.filter((r) => !r.sight_only);
         if (liveResults.length) {
           const first = liveResults[0];
-          slot.lastMsg = first.ok
-            ? `${first.name} (${first.already ? "avval o'tgan" : "keldi"})`
-            : (first.error || "Tanilmadi");
+          slot.lastMsg = first.schedule_closed
+            ? ""
+            : first.ok
+              ? `${first.name} (${first.already ? "avval o'tgan" : "keldi"})`
+              : (first.error || "Tanilmadi");
         }
       })
       .catch(() => {
@@ -365,19 +377,16 @@
 
   async function runCameraLoop() {
     while (camRunning) {
-      let pauseMs = 60;
       const snapshot = slots.slice();
       for (const slot of snapshot) {
         if (!camRunning) break;
         try {
-          const elapsed = await scanSlot(slot);
-          pauseMs = Math.max(60, Math.min(800, Math.round(elapsed || 0)));
+          await scanSlot(slot);
         } catch (e) {
           console.error(e);
         }
-        await sleep(pauseMs);
       }
-      await sleep(pauseMs);
+      await sleep(50);
     }
   }
 
@@ -501,19 +510,36 @@
         liveness: { frames: c.count },
       }));
 
+      const totals = { marked_new: 0, already: 0, wrong_room: 0, unknown: 0, failed: 0 };
       for (let i = 0; i < items.length; i += 100) {
         const chunk = items.slice(i, i + 100);
         const resp = await postBatch({
           source: "video_file",
           group_id: groupSelect.value,
+          camera_name: "Video fayl",
           camera_room: fileRoomInput ? fileRoomInput.value.trim() : "",
           items: chunk,
         });
-        if (resp && resp.ok) {
-          (resp.results || []).forEach((r) => appendResultRow(r, "Video fayl"));
+        if (!resp || !resp.ok) {
+          fileStatus.textContent = (resp && resp.error) || "Server xatosi";
+          return;
+        }
+        (resp.results || []).forEach((r) => appendResultRow(r, "Video fayl"));
+        if (resp.summary) {
+          totals.marked_new += resp.summary.marked_new || 0;
+          totals.already += resp.summary.already || 0;
+          totals.wrong_room += resp.summary.wrong_room || 0;
+          totals.unknown += resp.summary.unknown || 0;
+          totals.failed += resp.summary.failed || 0;
         }
       }
-      fileStatus.textContent = `Tahlil tugadi: ${validClusters.length} ta noyob yuz tekshirildi.`;
+      const parts = [`${validClusters.length} ta noyob yuz tekshirildi`];
+      if (totals.marked_new) parts.push(`${totals.marked_new} ta keldi`);
+      if (totals.already) parts.push(`${totals.already} ta avval belgilangan`);
+      if (totals.wrong_room) parts.push(`${totals.wrong_room} ta boshqa xonada`);
+      if (totals.unknown) parts.push(`${totals.unknown} ta bazadan tanilmadi`);
+      if (totals.failed) parts.push(`${totals.failed} ta dars/xona xatosi`);
+      fileStatus.textContent = `Tahlil tugadi: ${parts.join(" · ")}.`;
     } catch (e) {
       fileStatus.textContent = "Xato: " + e.message;
     } finally {

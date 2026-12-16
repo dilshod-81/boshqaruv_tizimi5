@@ -10,6 +10,7 @@ from users.models import Teacher
 from .attendance_service import record_camera_sighting
 from .models import (
     Attendance, CameraSighting, DarsJadvali, Guruh, Semestr, Student, WrongRoomSighting,
+    StudentPresence,
 )
 
 User = get_user_model()
@@ -77,10 +78,62 @@ class VideoCheckinTests(TestCase):
         self.assertTrue(all(item["ok"] for item in data["results"]))
         self.assertEqual(Attendance.objects.count(), 3)
 
+    def test_non_strict_checkin_marks_immediately_without_blink(self):
+        r = self._post_json(
+            reverse("checkin"),
+            {
+                "items": [
+                    {
+                        "track_id": 1,
+                        "descriptor": _desc(0.01),
+                        "liveness": {
+                            "frames": 2,
+                            "static_photo": False,
+                            "screen_detected": False,
+                            "strict": False,
+                        },
+                    }
+                ]
+            },
+        )
+        self.assertEqual(r.status_code, 200)
+        data = r.json()
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["results"][0]["ok"])
+        self.assertEqual(Attendance.objects.count(), 1)
+
+    def test_non_strict_video_camera_marks_immediately_without_blink(self):
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        r = self._post_json(
+            reverse("video_attendance_process"),
+            {
+                "source": "camera",
+                "strict": False,
+                "items": [
+                    {
+                        "track_id": 1,
+                        "descriptor": _desc(0.01),
+                        "liveness": {
+                            "frames": 2,
+                            "static_photo": False,
+                            "screen_detected": False,
+                            "strict": False,
+                        },
+                    }
+                ],
+            },
+        )
+        self.assertEqual(r.status_code, 200)
+        data = r.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["summary"]["marked_new"], 1)
+        self.assertEqual(Attendance.objects.count(), 1)
+
     def test_static_photo_spoof_is_rejected(self):
         r = self._post_json(
             reverse("checkin"),
             {
+                "strict": True,
                 "items": [
                     {
                         "track_id": 1,
@@ -96,7 +149,7 @@ class VideoCheckinTests(TestCase):
                             "static_photo": False,
                         },
                     }
-                ]
+                ],
             },
         )
         data = r.json()
@@ -136,7 +189,7 @@ class VideoCheckinTests(TestCase):
         self.assertEqual(Attendance.objects.count(), 0)
 
     def test_zoomed_phone_jitter_and_screen_frame_are_rejected(self):
-        # Telefon/rasmni yaqinlashtirishdan kelgan kichik shovqin (ko'z yumishsiz) rad etiladi
+        # Qattiq rejimda telefon/rasmni yaqinlashtirishdan kelgan shovqin (ko'z yumishsiz) rad etiladi
         jitter = {
             "frames": 6,
             "ear_delta": 0.042,
@@ -148,18 +201,32 @@ class VideoCheckinTests(TestCase):
             "static_photo": False,
             "screen_detected": False,
         }
-        r1 = self._post_json(reverse("checkin"), {"descriptor": _desc(0.0), "liveness": jitter})
+        r1 = self._post_json(
+            reverse("checkin"),
+            {"strict": True, "descriptor": _desc(0.0), "liveness": jitter},
+        )
         self.assertFalse(r1.json()["ok"])
         self.assertTrue(r1.json()["spoof"])
 
-        # Telefon ekrani ramkasi aniqlansa, hatto blink bo'lsa ham rad etiladi
+        # Telefon ekrani ramkasi aniqlansa, hatto oddiy rejimda ham rad etiladi
         screen_spoof = dict(LIVE_LIVENESS, screen_detected=True)
         r2 = self._post_json(reverse("checkin"), {"descriptor": _desc(0.0), "liveness": screen_spoof})
         self.assertFalse(r2.json()["ok"])
         self.assertTrue(r2.json()["spoof"])
         self.assertEqual(Attendance.objects.count(), 0)
 
-    def test_teacher_only_ignores_students_and_logs_in_teacher(self):
+    def test_teacher_only_requires_strict_liveness_and_logs_in_teacher(self):
+        r_no_blink = self._post_json(
+            reverse("checkin"),
+            {
+                "descriptor": _desc(5.01),
+                "liveness": {"frames": 2, "static_photo": False, "screen_detected": False},
+                "teacher_only": True,
+            },
+        )
+        self.assertFalse(r_no_blink.json()["ok"])
+        self.assertTrue(r_no_blink.json()["spoof"])
+
         r1 = self._post_json(
             reverse("checkin"),
             {"descriptor": _desc(0.0), "liveness": LIVE_LIVENESS, "teacher_only": True},
@@ -204,6 +271,57 @@ class VideoCheckinTests(TestCase):
         self.assertTrue(Attendance.objects.filter(student=self.s1).exists())
         self.assertTrue(Attendance.objects.filter(student=self.s2).exists())
         self.assertFalse(Attendance.objects.filter(student=self.s3).exists())
+
+    def test_video_batch_does_not_copy_student_result_to_distinct_face(self):
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        r = self._post_json(
+            reverse("video_attendance_process"),
+            {
+                "source": "camera",
+                "camera_name": "Kamera 1",
+                "camera_room": "G-5",
+                "items": [
+                    {"track_id": 1, "descriptor": _desc(0.0), "liveness": LIVE_LIVENESS},
+                    {"track_id": 2, "descriptor": _desc(0.36), "liveness": LIVE_LIVENESS},
+                ],
+            },
+        ).json()
+
+        self.assertTrue(r["ok"])
+        self.assertTrue(r["results"][0]["ok"])
+        self.assertFalse(r["results"][1]["ok"])
+        self.assertEqual(r["results"][1]["error"], "Tanilmadi")
+        self.assertEqual(r["summary"]["unknown"], 1)
+
+    def test_long_distance_hint_relaxes_student_match_threshold(self):
+        url = reverse("checkin")
+        descriptor = _desc(0.0, 0.65)
+
+        normal = self._post_json(
+            url,
+            {
+                "items": [{
+                    "track_id": 1,
+                    "descriptor": descriptor,
+                    "liveness": LIVE_LIVENESS,
+                }],
+            },
+        ).json()
+        self.assertFalse(normal["results"][0]["ok"])
+
+        distant = self._post_json(
+            url,
+            {
+                "items": [{
+                    "track_id": 2,
+                    "descriptor": descriptor,
+                    "liveness": LIVE_LIVENESS,
+                    "distance_hint": True,
+                }],
+            },
+        ).json()
+        self.assertTrue(distant["results"][0]["ok"])
+        self.assertEqual(distant["results"][0]["student_id"], self.s1.pk)
 
     def test_teacher_cannot_claim_other_teachers_unassigned_student(self):
         unassigned = Student.objects.create(
@@ -317,6 +435,10 @@ class VideoCheckinTests(TestCase):
         self.assertContains(r_board, "Boshqa xonada aniqlanganlar")
         self.assertContains(r_board, "G-7")
 
+        r_locate = self.client.get(f"{reverse('locate')}?date={day:%Y-%m-%d}&q={self.s1.full_name}")
+        self.assertContains(r_locate, "Boshqa xonada")
+        self.assertContains(r_locate, "G-7")
+
         # Keyin o'z xonasiga (G-6) kirsa: davomat yoziladi va wrong_room o'chiriladi
         r_ok = self._post_json(
             reverse("checkin"),
@@ -325,6 +447,17 @@ class VideoCheckinTests(TestCase):
         self.assertTrue(r_ok["ok"])
         self.assertEqual(Attendance.objects.filter(student=self.s1).count(), 1)
         self.assertEqual(WrongRoomSighting.objects.filter(student=self.s1).count(), 0)
+
+        # Kamera xona kiritilmasa, darsning kutilgan xonasini kamera ko'rinishiga yozamiz
+        r_empty_room = self._post_json(
+            reverse("checkin"),
+            {"descriptor": _desc(1.0), "liveness": LIVE_LIVENESS},
+        ).json()
+        self.assertTrue(r_empty_room["ok"])
+        self.assertEqual(
+            CameraSighting.objects.filter(student=self.s2).latest("seen_at").room,
+            "G-6",
+        )
 
     def test_adaptive_face_update_85_15(self):
         url = reverse("checkin")
@@ -423,6 +556,53 @@ class VideoCheckinTests(TestCase):
         self.assertContains(resp_room, self.s1.full_name)
         self.assertContains(resp_room, "Kamera 1")
 
+    def test_locate_view_uses_saved_wrong_room_after_lesson_ends(self):
+        day = timezone.localdate() - timedelta(days=1)
+        seen_at = timezone.now() - timedelta(days=1)
+        CameraSighting.objects.create(
+            student=self.s1,
+            date=day,
+            camera_name="Kamera 1",
+            room="G-7",
+            seen_at=seen_at,
+        )
+        WrongRoomSighting.objects.create(
+            student=self.s1,
+            date=day,
+            expected_room="G-6",
+            seen_room="G-7",
+            seen_at=seen_at,
+        )
+
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        resp = self.client.get(f"{reverse('locate')}?date={day:%Y-%m-%d}&q={self.s1.full_name}")
+        self.assertContains(resp, "Boshqa xonada")
+        self.assertContains(resp, "G-7")
+        self.assertContains(resp, "darsi: G-6")
+
+    def test_locate_view_falls_back_to_presence_room_for_blank_sighting(self):
+        day = timezone.localdate()
+        CameraSighting.objects.create(
+            student=self.s1,
+            date=day,
+            camera_name="Kamera 1",
+            room="",
+            seen_at=timezone.now(),
+        )
+        StudentPresence.objects.create(
+            student=self.s1,
+            date=day,
+            room="G-5",
+            status=StudentPresence.STATUS_IN,
+        )
+
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        resp = self.client.get(f"{reverse('locate')}?date={day:%Y-%m-%d}&q={self.s1.full_name}")
+        self.assertContains(resp, "G-5")
+        self.assertNotContains(resp, "Ko'rsatilmagan")
+        self.assertEqual(resp.context["latest_rows"][0]["display_room"], "G-5")
+        self.assertEqual(resp.context["timeline"][0].display_room, "G-5")
+
     def test_groupless_duplicate_face_does_not_block_grouped_student(self):
         # Guruhsiz (arxiv/test) talaba yuzi guruhdagi talabanikiga juda yaqin bo'lsa ham xalaqit bermasligi kerak
         Student.objects.create(full_name="Guruhsiz Nusxa", group=None, face=_desc(0.01))
@@ -438,3 +618,441 @@ class VideoCheckinTests(TestCase):
         self.assertTrue(r["ok"])
         self.assertEqual(r["student_id"], self.s1.pk)
         self.assertEqual(CameraSighting.objects.filter(student=self.s1, room="G-5").count(), 1)
+
+    def test_multi_sample_matching_recognizes_alternate_pose_and_ignores_self_margin(self):
+        # s1 asosiy vektori _desc(0.0), qo'shimcha namuna _desc(0.35, 0.35) (masalan, yon burchak)
+        self.s1.face_samples = [_desc(0.35, 0.35), _desc(0.36, 0.35)]
+        self.s1.save(update_fields=["face_samples"])
+
+        # _desc(0.38, 0.50) asosiy _desc(0.0) dan 0.628 > 0.59 uzoqda, lekin _desc(0.35, 0.35) ga 0.153 masofada
+        # Shuningdek s1 ning ikkinchi yaqin namunasi (_desc(0.36, 0.35)) marginni buzmasligi kerak
+        r = self._post_json(
+            reverse("checkin"),
+            {"descriptor": _desc(0.38, 0.50), "liveness": LIVE_LIVENESS},
+        ).json()
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["student_id"], self.s1.pk)
+
+    def test_save_face_stores_diverse_samples_and_caps_duplicates(self):
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        raw_samples = [
+            _desc(0.01),       # baseline (0.0) ga juda yaqin -> tashlab ketiladi
+            _desc(0.10),       # >= 0.06 -> saqlanadi
+            _desc(0.11),       # 0.10 ga juda yaqin -> tashlab ketiladi
+            _desc(0.20, 0.10), # >= 0.06 -> saqlanadi
+        ]
+        r = self.client.post(
+            reverse("save_face", args=[self.s1.pk]),
+            {
+                "descriptor": json.dumps(_desc(0.0)),
+                "descriptors": json.dumps(raw_samples),
+            },
+        )
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.json()["ok"])
+        self.s1.refresh_from_db()
+        self.assertEqual(len(self.s1.face_samples), 2)
+
+    def test_adaptive_face_appends_diverse_sample_once(self):
+        url = reverse("checkin")
+        r = self._post_json(url, {"descriptor": _desc(0.20), "liveness": LIVE_LIVENESS}).json()
+        self.assertTrue(r["ok"])
+        self.s1.refresh_from_db()
+        self.assertEqual(len(self.s1.face_samples), 1)
+        self.assertAlmostEqual(self.s1.face_samples[0][0], 0.20, places=5)
+
+    def test_face_index_cache_and_signal_invalidation(self):
+        from django.core.cache import cache
+        from .face_index import get_face_index
+
+        idx1 = get_face_index()
+        idx2 = get_face_index()
+        self.assertIs(idx1, idx2)
+
+        # Yangi talaba qo'shilganda signal indeksni yangilashi kerak
+        s4 = Student.objects.create(full_name="Yangi Talaba", group=self.g1, face=_desc(3.5))
+        idx3 = get_face_index()
+        self.assertIsNot(idx1, idx3)
+        kind, obj, *_ = idx3.match(_desc(3.51))
+        self.assertEqual(kind, "student")
+        self.assertEqual(obj.pk, s4.pk)
+
+        # cache.clear() dan keyin ham eski xotira keshini qaytarmasligi kerak
+        cache.clear()
+        idx4 = get_face_index()
+        self.assertIsNot(idx3, idx4)
+
+    def test_two_camera_corridor_exit_and_classroom_return(self):
+        from .models import StudentMovementEvent, StudentPresence
+
+        day = timezone.localdate()
+        sem = Semestr.objects.create(
+            name="Two camera test",
+            start_date=day - timedelta(days=10),
+            end_date=day + timedelta(days=10),
+            is_active=True,
+        )
+        DarsJadvali.objects.create(
+            semester=sem,
+            group=self.g1,
+            teacher=self.t1,
+            weekday=day.weekday(),
+            start_time=time(0, 0),
+            end_time=time(23, 59, 59),
+            subject="Web",
+            room="G-6",
+        )
+
+        url = reverse("checkin")
+        # 1. Sinf kamerasida talaba keldi
+        r_in = self._post_json(
+            url,
+            {
+                "camera_name": "Kamera 1",
+                "camera_room": "G-6",
+                "camera_role": "classroom",
+                "items": [{"track_id": 1, "descriptor": _desc(0.0), "liveness": LIVE_LIVENESS}],
+            },
+        ).json()
+        self.assertTrue(r_in["ok"])
+        self.assertEqual(r_in["room_stats"]["in_room"], 1)
+        self.assertEqual(r_in["room_stats"]["out"], 0)
+        pres = StudentPresence.objects.get(student=self.s1)
+        self.assertEqual(pres.status, StudentPresence.STATUS_IN)
+
+        # 2. Koridor kamerasi (0.52 masofa < 0.55 koridor chegarasi) talabani chiqqanini sezadi
+        r_out = self._post_json(
+            url,
+            {
+                "camera_name": "Kamera 2",
+                "camera_room": "Koridor",
+                "camera_role": "corridor",
+                "items": [{"track_id": 2, "descriptor": _desc(0.0, 0.52)}],
+            },
+        ).json()
+        self.assertTrue(r_out["ok"])
+        self.assertEqual(r_out["results"][0]["movement"]["event"], "left")
+        pres.refresh_from_db()
+        self.assertEqual(pres.status, StudentPresence.STATUS_OUT)
+        self.assertEqual(pres.exit_count, 1)
+
+        # Koridorda qayta ko'rinsa ikki marta Chiqdi yozmasligi kerak
+        r_out2 = self._post_json(
+            url,
+            {
+                "camera_name": "Kamera 2",
+                "camera_room": "Koridor",
+                "camera_role": "corridor",
+                "items": [{"track_id": 3, "descriptor": _desc(0.0, 0.52)}],
+            },
+        ).json()
+        self.assertIsNone(r_out2["results"][0]["movement"]["event"])
+        pres.refresh_from_db()
+        self.assertEqual(pres.exit_count, 1)
+
+        # 3. 10 soniyadan keyin sinf kamerasiga qaytib kirsa Qaytdi yoziladi
+        pres.last_out_at = timezone.now() - timedelta(seconds=10)
+        pres.save(update_fields=["last_out_at"])
+        r_ret = self._post_json(
+            url,
+            {
+                "camera_name": "Kamera 1",
+                "camera_room": "G-6",
+                "camera_role": "classroom",
+                "items": [{"track_id": 4, "descriptor": _desc(0.01), "sight_only": True}],
+            },
+        ).json()
+        self.assertTrue(r_ret["ok"])
+        self.assertEqual(r_ret["results"][0]["movement"]["event"], "returned")
+        pres.refresh_from_db()
+        self.assertEqual(pres.status, StudentPresence.STATUS_IN)
+        self.assertGreaterEqual(pres.away_seconds_total, 10)
+        self.assertEqual(
+            StudentMovementEvent.objects.filter(student=self.s1).count(),
+            3,  # entered, left, returned
+        )
+
+    def test_classroom_absence_timeout_fallback_when_corridor_misses(self):
+        from .models import StudentMovementEvent, StudentPresence
+
+        day = timezone.localdate()
+        now = timezone.localtime()
+        sem = Semestr.objects.create(
+            name="Timeout test",
+            start_date=day - timedelta(days=10),
+            end_date=day + timedelta(days=10),
+            is_active=True,
+        )
+        DarsJadvali.objects.create(
+            semester=sem,
+            group=self.g1,
+            teacher=self.t1,
+            weekday=day.weekday(),
+            start_time=time(0, 0),
+            end_time=time(23, 59, 59),
+            subject="Web",
+            room="G-6",
+        )
+
+        r_in = self._post_json(
+            reverse("checkin"),
+            {
+                "camera_name": "Kamera 1",
+                "camera_room": "G-6",
+                "camera_role": "classroom",
+                "descriptor": _desc(0.0),
+                "liveness": LIVE_LIVENESS,
+            },
+        ).json()
+        self.assertTrue(r_in["ok"])
+
+        pres = StudentPresence.objects.get(student=self.s1)
+        pres.last_in_seen_at = timezone.now() - timedelta(seconds=90)
+        pres.save(update_fields=["last_in_seen_at"])
+
+        # Koridor kamerasi tanimasa ham, sinf kamerasi ping qilganda timeout Chiqdi deb belgilaydi
+        resp = self.client.get(f"{reverse('kiosk_presence')}?room=G-6&camera_name=Kamera%201&ping=1").json()
+        self.assertTrue(resp["ok"])
+        self.assertEqual(resp["in_room"], 0)
+        self.assertEqual(resp["out"], 1)
+        self.assertEqual(len(resp["timeout_events"]), 1)
+        self.assertEqual(resp["timeout_events"][0]["source"], "timeout")
+        self.assertFalse(resp["schedule_closed"])
+
+        pres.refresh_from_db()
+        self.assertEqual(pres.status, StudentPresence.STATUS_OUT)
+        self.assertEqual(pres.exit_count, 1)
+
+        # Board va Locate sahifalarida chiqish hodisasi ko'rinishi kerak
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        r_board = self.client.get(reverse("board"))
+        self.assertContains(r_board, "Chiqdi")
+        r_loc = self.client.get(f"{reverse('locate')}?student={self.s1.pk}")
+        self.assertContains(r_loc, "Tashqarida")
+        self.assertEqual(StudentMovementEvent.objects.filter(student=self.s1, event="left").count(), 1)
+
+    def test_classroom_absence_timeout_is_not_created_outside_schedule(self):
+        from .models import StudentMovementEvent, StudentPresence
+
+        day = timezone.localdate()
+        sem = Semestr.objects.create(
+            name="Outside schedule test",
+            start_date=day - timedelta(days=10),
+            end_date=day + timedelta(days=10),
+            is_active=True,
+        )
+        DarsJadvali.objects.create(
+            semester=sem,
+            group=self.g1,
+            teacher=self.t1,
+            weekday=(day.weekday() + 1) % 7,
+            start_time=time(0, 0),
+            end_time=time(23, 59, 59),
+            subject="Web",
+            room="G-6",
+        )
+
+        now = timezone.now()
+        presence = StudentPresence.objects.create(
+            student=self.s1,
+            date=timezone.localdate(),
+            room="G-6",
+            status=StudentPresence.STATUS_IN,
+            last_in_seen_at=now - timedelta(seconds=90),
+        )
+
+        checkin = self._post_json(
+            reverse("checkin"),
+            {
+                "descriptor": _desc(0.0),
+                "liveness": LIVE_LIVENESS,
+                "camera_room": "G-6",
+            },
+        ).json()
+        self.assertFalse(checkin["ok"])
+        self.assertTrue(checkin["schedule_closed"])
+
+        resp = self.client.get(
+            f"{reverse('kiosk_presence')}?room=G-6&camera_name=Kamera%201&ping=1"
+        ).json()
+        self.assertTrue(resp["ok"])
+        self.assertEqual(resp["timeout_events"], [])
+        self.assertEqual(resp["recent_events"], [])
+        self.assertTrue(resp["schedule_closed"])
+
+        presence.refresh_from_db()
+        self.assertEqual(presence.status, StudentPresence.STATUS_IN)
+        self.assertEqual(StudentMovementEvent.objects.filter(student=self.s1).count(), 0)
+
+    def test_video_file_records_sighting_and_presence(self):
+        from .models import StudentMovementEvent, StudentPresence
+
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        r = self._post_json(
+            reverse("video_attendance_process"),
+            {
+                "source": "video_file",
+                "camera_name": "Video fayl",
+                "camera_room": "G-5",
+                "items": [{"track_id": 1, "descriptor": _desc(0.0), "liveness": {"frames": 3}}],
+            },
+        ).json()
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["summary"]["marked_new"], 1)
+        self.assertEqual(CameraSighting.objects.filter(student=self.s1, room="G-5").count(), 1)
+        self.assertEqual(StudentPresence.objects.filter(student=self.s1, status="in_room").count(), 1)
+        self.assertEqual(StudentMovementEvent.objects.filter(student=self.s1, event="entered").count(), 1)
+
+    def test_enroll_teacher_loads_liveness_before_enroll_script(self):
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        r = self.client.get(reverse("enroll_teacher", args=[self.t1.pk]))
+        self.assertEqual(r.status_code, 200)
+        html = r.content.decode("utf-8")
+        self.assertIn("js/liveness.js", html)
+        self.assertIn("js/enroll.js", html)
+        self.assertLess(html.index("js/liveness.js"), html.index("js/enroll.js"))
+
+    def test_schedule_validity_period_allows_non_overlapping_dates_and_filters_attendance(self):
+        from django.core.exceptions import ValidationError
+        from .attendance_service import active_slots, mark_attendance
+
+        now = timezone.localtime()
+        day = now.date()
+        start_t = (now - timedelta(minutes=5)).time().replace(microsecond=0)
+        end_t = (now + timedelta(minutes=45)).time().replace(microsecond=0)
+        if end_t <= start_t:
+            start_t = time(0, 1)
+            end_t = time(23, 59)
+
+        sem = Semestr.objects.create(
+            name="2026-2027",
+            start_date=day - timedelta(days=20),
+            end_date=day + timedelta(days=40),
+            is_active=True,
+        )
+        # Eski muddat: kecha tugagan
+        old_slot = DarsJadvali.objects.create(
+            semester=sem,
+            group=self.g1,
+            teacher=self.t1,
+            weekday=day.weekday(),
+            start_time=start_t,
+            end_time=end_t,
+            valid_from=day - timedelta(days=14),
+            valid_until=day - timedelta(days=1),
+            subject="Eski fan",
+            room="G-5",
+        )
+        self.assertEqual(list(active_slots(self.g1, day)), [])
+
+        # Xuddi shu ustoz, vaqt va xonaga bugundan boshlanadigan yangi dars qo'yish mumkin
+        new_slot = DarsJadvali(
+            semester=sem,
+            group=self.g1,
+            teacher=self.t1,
+            weekday=day.weekday(),
+            start_time=start_t,
+            end_time=end_t,
+            valid_from=day,
+            valid_until=day + timedelta(days=14),
+            subject="Yangi fan",
+            room="G-5",
+        )
+        new_slot.full_clean()
+        new_slot.save()
+
+        # Muddatlar kesishsa rad etiladi
+        clash = DarsJadvali(
+            semester=sem,
+            group=self.g1,
+            teacher=self.t1,
+            weekday=day.weekday(),
+            start_time=start_t,
+            end_time=end_t,
+            valid_from=day + timedelta(days=7),
+            valid_until=day + timedelta(days=21),
+            subject="To'qnashuv",
+            room="G-6",
+        )
+        with self.assertRaises(ValidationError):
+            clash.full_clean()
+
+        # Teskari sanalar rad etiladi, lekin semestrdan tashqariga chiqqan muddatga ruxsat beriladi
+        bad_order = DarsJadvali(
+            semester=sem,
+            group=self.g1,
+            teacher=self.t1,
+            weekday=day.weekday(),
+            start_time=start_t,
+            end_time=end_t,
+            valid_from=day + timedelta(days=5),
+            valid_until=day + timedelta(days=2),
+        )
+        with self.assertRaises(ValidationError):
+            bad_order.full_clean()
+
+        extended = DarsJadvali(
+            semester=sem,
+            group=self.g1,
+            teacher=self.t1,
+            weekday=(day.weekday() + 2) % 7,
+            start_time=start_t,
+            end_time=end_t,
+            valid_from=day,
+            valid_until=sem.end_date + timedelta(days=10),
+        )
+        extended.full_clean()
+
+        # Muddati tugagan guruhda kunlik (jadvalsiz) davomat ham yozilmasligi kerak
+        expired_group = Guruh.objects.create(name="Kunduzgi-2", teacher=self.t1)
+        expired_student = Student.objects.create(
+            full_name="Tugagan Talaba", group=expired_group, face=_desc(3.0)
+        )
+        DarsJadvali.objects.create(
+            semester=sem,
+            group=expired_group,
+            teacher=self.t1,
+            weekday=day.weekday(),
+            start_time=start_t,
+            end_time=end_t,
+            valid_until=day - timedelta(days=1),
+            subject="Kunduzgi",
+            room="G-9",
+        )
+        res_exp = mark_attendance(expired_student, now=now, camera_room="G-9")
+        self.assertFalse(res_exp["ok"])
+        self.assertEqual(Attendance.objects.filter(student=expired_student).count(), 0)
+
+        # Davomat va profil faqat amal qilayotgan (new_slot) darsini oladi
+        self.assertEqual(list(active_slots(self.g1, day)), [new_slot])
+        res = mark_attendance(self.s1, now=now, camera_room="G-5")
+        self.assertTrue(res["ok"])
+        att = Attendance.objects.get(student=self.s1)
+        self.assertEqual(att.lesson.schedule_id, new_slot.pk)
+
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        r_prof = self.client.get(f"{reverse('profile')}?date={day:%Y-%m-%d}")
+        self.assertContains(r_prof, "Yangi fan")
+        self.assertContains(r_prof, new_slot.period_label)
+        # "Jadvalga dars qo'shish" formasi orqali muddat bilan saqlash
+        other_day = (day.weekday() + 1) % 7
+        r_add = self.client.post(
+            reverse("schedule_add"),
+            {
+                "semester": sem.pk,
+                "group": self.g1.pk,
+                "weekday": other_day,
+                "start_time": "09:00",
+                "end_time": "10:20",
+                "subject": "Muddatli dars",
+                "room": "G-8",
+                "tur": "amaliy",
+                "valid_from": f"{day:%Y-%m-%d}",
+                "valid_until": f"{day + timedelta(days=10):%Y-%m-%d}",
+            },
+        )
+        self.assertEqual(r_add.status_code, 302)
+        created = DarsJadvali.objects.get(subject="Muddatli dars")
+        self.assertEqual(created.valid_from, day)
+        self.assertEqual(created.valid_until, day + timedelta(days=10))
+        self.assertNotEqual(old_slot.pk, new_slot.pk)

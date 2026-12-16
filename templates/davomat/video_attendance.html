@@ -47,7 +47,7 @@
 <div class="panel" id="filePanel" hidden>
   <div class="row mb-16">
     <input type="file" id="videoFileInput" accept="video/*">
-    <input type="text" id="fileRoomInput" list="roomOptions" placeholder="Xona (mas. G-7)" maxlength="50">
+    <input type="text" id="fileRoomInput" list="roomOptions" placeholder="Xona (mas. G-7)" maxlength="50" autocomplete="off" spellcheck="false">
     <button type="button" class="btn primary" id="scanVideoBtn" disabled>Videoni tahlil qilish</button>
     <span id="fileStatus" class="muted">MP4 / WebM / MOV video tanlang</span>
   </div>
@@ -87,6 +87,6 @@
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js"></script>
-<script src="{% static 'js/liveness.js' %}?v=13"></script>
-<script src="{% static 'js/video_attendance.js' %}?v=12"></script>
+<script src="{% static 'js/liveness.js' %}?v=23"></script>
+<script src="{% static 'js/video_attendance.js' %}?v=20"></script>
 {% endblock %}

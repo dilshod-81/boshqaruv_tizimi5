@@ -55,6 +55,40 @@
     Guruh: {{ selected_student.group.name|default:"-" }}
     {% if selected_student.pin %} · PIN: {{ selected_student.pin }}{% endif %}
   </p>
+  <h3>Sinfga kirish / chiqish tarixi</h3>
+  {% if movement_timeline %}
+  <div class="tablewrap mb-16">
+    <table>
+      <tr>
+        <th>Vaqt</th>
+        <th>Hodisa</th>
+        <th>Manba</th>
+        <th>Xona</th>
+        <th>Tashqarida</th>
+      </tr>
+      {% for m in movement_timeline %}
+      <tr>
+        <td><strong>{{ m.occurred_at|time:"H:i:s" }}</strong></td>
+        <td>
+          {% if m.event == "left" %}
+            <strong class="txt-excused">Chiqdi</strong>
+          {% elif m.event == "returned" %}
+            <strong class="ok">Qaytdi</strong>
+          {% else %}
+            Kirdi
+          {% endif %}
+        </td>
+        <td>{{ m.get_source_display }}</td>
+        <td>{{ m.room|default:"-" }}</td>
+        <td>{% if m.duration_seconds %}{{ m.duration_minutes }} daq{% else %}-{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+  {% else %}
+  <p class="muted mb-16">Bu kunda sinfga kirish-chiqish qayd etilmagan (kioskda «Sinf xonasi» / «Koridor» kameralari orqali yoziladi).</p>
+  {% endif %}
+  <h3>Kameralar bo'yicha harakat</h3>
   {% if timeline %}
   <div class="tablewrap">
     <table>
@@ -67,7 +101,7 @@
       <tr>
         <td><strong>{{ t.seen_at|time:"H:i:s" }}</strong></td>
         <td>{{ t.camera_name|default:"Kamera" }}</td>
-        <td>{{ t.room|default:"Ko'rsatilmagan" }}</td>
+        <td>{{ t.display_room|default:"Ko'rsatilmagan" }}</td>
       </tr>
       {% endfor %}
     </table>
@@ -100,16 +134,20 @@
       <td>{{ r.sighting.camera_name|default:"Kamera" }}</td>
       <td>
         {% if r.wrong_room %}
-          <strong class="txt-excused">{{ r.sighting.room }}</strong>
+          <strong class="txt-excused">{{ r.wrong_room_seen }}</strong>
           <span class="muted">(darsi: {{ r.expected_room }})</span>
         {% else %}
-          {{ r.sighting.room|default:"Ko'rsatilmagan" }}
+          {{ r.display_room|default:"Ko'rsatilmagan" }}
         {% endif %}
       </td>
       <td>{{ r.sighting.seen_at|time:"H:i" }}</td>
       <td>
         {% if r.wrong_room %}
           <span class="txt-excused">Boshqa xonada</span>
+        {% elif r.presence and r.presence.status == "out" %}
+          <span class="txt-excused">Tashqarida ({{ r.presence.exit_count }} marta chiqqan)</span>
+        {% elif r.presence and r.presence.status == "in_room" %}
+          <span class="ok">Sinfda</span>
         {% elif r.came_today %}
           <span class="ok">Davomatdan o'tgan</span>
         {% else %}

@@ -14,6 +14,7 @@ class Teacher(models.Model):
     phone = models.CharField("Telefon", max_length=20, blank=True)
     photo = models.ImageField("Rasm", upload_to="teachers/", null=True, blank=True)
     face = models.JSONField("Yuz ma'lumoti", null=True, blank=True)
+    face_samples = models.JSONField("Yuz namunalari", default=list, blank=True, editable=False)
     is_active = models.BooleanField("Faol", default=True)
 
     class Meta:

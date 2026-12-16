@@ -17,7 +17,7 @@
     return;
   }
 
-  const tracker = new window.DavomatLiveness.FaceTracker({ strict: false, retryMs: 2500 });
+  const tracker = new window.DavomatLiveness.FaceTracker({ strict: true, retryMs: 2000 });
   statusEl.textContent = "Kameraga qarang va ko'zingizni pirpirating...";
 
   while (true) {
@@ -35,6 +35,7 @@
             body: JSON.stringify({
               descriptor: item.descriptor,
               liveness: item.liveness,
+              strict: true,
               teacher_only: true,
             }),
           });

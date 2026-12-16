@@ -66,12 +66,13 @@
     <summary>Haftalik jadval (hamma kunlar)</summary>
   <div class="tablewrap">
     <table>
-      <tr><th>Semestr</th><th>Kun</th><th>Vaqt</th><th>Guruh</th><th>Fan</th><th>Xona</th><th>Turi</th><th></th></tr>
+      <tr><th>Semestr</th><th>Kun</th><th>Vaqt</th><th>Muddat</th><th>Guruh</th><th>Fan</th><th>Xona</th><th>Turi</th><th></th></tr>
       {% for s in schedule %}
       <tr>
         <td>{{ s.semester.name }}</td>
         <td>{{ s.get_weekday_display }}</td>
         <td>{{ s.start_time|time:"H:i" }}–{{ s.end_time|time:"H:i" }}</td>
+        <td class="muted">{{ s.period_label }}</td>
         <td>{{ s.group.name }}</td>
         <td>{{ s.subject|default:"-" }}</td>
         <td>{{ s.room|default:"-" }}</td>
@@ -111,6 +112,11 @@
       <select name="tur" aria-label="Dars turi">
         {% for val, name in turlar %}<option value="{{ val }}">{{ name }}</option>{% endfor %}
       </select>
+      <label class="muted">Muddat (ixtiyoriy):
+        <input type="date" name="valid_from" aria-label="Boshlanish sanasi" title="Boshlanish sanasi (bo'sh qoldirilsa semestr boshidan)">
+      </label>
+      <span>–</span>
+      <input type="date" name="valid_until" aria-label="Tugash sanasi" title="Tugash sanasi (bo'sh qoldirilsa semestr oxirigacha)">
       <button class="btn primary" type="submit">Qo'shish</button>
     </form>
   </details>

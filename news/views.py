@@ -36,16 +36,18 @@ from users.utils import is_teacher
 
 from .models import (
     Attendance, CameraSighting, Dars, DarsJadvali, Guruh, Sababli, Semestr, Student,
-    WrongRoomSighting, generate_pin,
+    StudentMovementEvent, StudentPresence, WrongRoomSighting, generate_pin,
 )
 from .attendance_service import (
-    finalize_due_lessons, find_current_slot, get_or_create_lesson, mark_attendance,
-    pick_slot, record_camera_sighting,
+    finalize_due_lessons, find_current_slot, get_or_create_lesson,
+    get_room_presence_stats, mark_attendance, mark_stale_classroom_absences,
+    pick_slot, record_camera_sighting, update_student_presence,
+)
+from .face_index import (
+    MARGIN, TEACHER_THRESHOLD, THRESHOLD, append_diverse_sample,
+    get_face_index, select_diverse_samples, valid_descriptor as _valid_descriptor,
 )
 
-THRESHOLD = 0.59           # kichikroq = qattiqroq tanish (uzoqroq masofa uchun 0.59)
-MARGIN = 0.05              # eng yaqin ikki o'quvchi orasidagi minimal farq
-TEACHER_THRESHOLD = 0.57   # ustoz yuzi bilan kirish chegarasi
 TEACHER_SESSION_SECONDS = 15 * 60  # yuz orqali kirgan ustoz sessiyasi 15 daqiqa
 MAX_FAILS = 5              # xato PIN urinishlari soni
 LOCK_SECONDS = 300         # bloklash muddati (5 daqiqa)
@@ -58,6 +60,7 @@ ADAPT_MAX_DIST = 0.42      # bazadagi yuzni moslashtirish uchun maksimal masofa
 ADAPT_MIN_MARGIN = 0.12    # ikkinchi nomzoddan minimal farq
 ADAPT_OLD_WEIGHT = 0.85    # 85% eski + 15% yangi
 ADAPT_NEW_WEIGHT = 0.15
+DUPLICATE_FACE_DISTANCE = 0.35  # Bir xil talaba uchun ikki mustaqil yuz deskriptori chegarasi
 
 
 # ---------- yordamchi funksiyalar ----------
@@ -72,21 +75,6 @@ def _client_ip(request):
     return request.META.get("REMOTE_ADDR", "unknown")
 
 
-def _dist(a, b):
-    return math.dist(a, b)
-
-
-def _valid_descriptor(desc):
-    return (
-        isinstance(desc, list)
-        and len(desc) == 128
-        and all(
-            isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
-            for x in desc
-        )
-    )
-
-
 def _fnum(val, default=0.0):
     if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
         return float(val)
@@ -94,7 +82,7 @@ def _fnum(val, default=0.0):
 
 
 def _verify_liveness(liveness, strict=False):
-    """Kamera orqali jonli yuzni tekshirish (rasm/telefon ekranidan aldashga qarshi)."""
+    """Kamera orqali jonli yuzni tekshirish (oddiy rejimda 2+ kadrda tez, qattiq rejimda ko'z yumish majburiy)."""
     if not isinstance(liveness, dict):
         return False, "Jonlilik ma'lumoti yuborilmadi (rasm bilan kirish taqiqlangan)."
     if liveness.get("screen_detected"):
@@ -103,66 +91,21 @@ def _verify_liveness(liveness, strict=False):
         return False, "Harakatsiz rasm aniqlandi. Jonli yuz ko'rsating."
 
     frames = liveness.get("frames", 0)
-    if not isinstance(frames, int) or isinstance(frames, bool) or frames < 5:
-        return False, "Yuz yetarlicha kadrda kuzatilmadi. Kameraga biroz qarab turing."
-
-    ear_delta = _fnum(liveness.get("ear_delta"))
-    yaw_delta = _fnum(liveness.get("yaw_delta"))
-    pitch_delta = _fnum(liveness.get("pitch_delta"))
-    non_rigid = _fnum(liveness.get("non_rigid"))
-    blink = bool(liveness.get("blink"))
+    if not isinstance(frames, int) or isinstance(frames, bool):
+        return False, "Yuz yetarlicha kadrda kuzatilmadi."
 
     if strict or bool(liveness.get("strict")):
+        if frames < 5:
+            return False, "Yuz yetarlicha kadrda kuzatilmadi. Kameraga biroz qarab turing."
+        ear_delta = _fnum(liveness.get("ear_delta"))
+        blink = bool(liveness.get("blink"))
         if blink and ear_delta >= 0.036:
             return True, ""
         return False, "Qattiq tekshiruv: ko'zingizni pirpirating."
 
-    if blink and ear_delta >= 0.036:
-        return True, ""
-
-    if (yaw_delta >= 0.095 or pitch_delta >= 0.085) and non_rigid >= 0.035:
-        return True, ""
-
-    return False, "Rasm bilan kirish taqiqlangan. Ko'zingizni pirpirating yoki boshingizni buring!"
-
-
-def _load_face_candidates(students_qs=None, include_teachers=True):
-    """Bazadan faol yuz deskriptorlarini bir marta yuklab oladi."""
-    candidates = []
-    if students_qs is None:
-        # Guruhga biriktirilmagan yozuvlar davomatdan o'tmaydi va boshqa talabani tanishga xalaqit bermasligi kerak
-        students_qs = Student.objects.filter(is_active=True, group__isnull=False)
-    for st in students_qs.exclude(face__isnull=True).select_related("group"):
-        if _valid_descriptor(st.face):
-            candidates.append(("student", st, st.face))
-    if include_teachers:
-        for t in (
-            Teacher.objects.filter(is_active=True, user__isnull=False, user__is_active=True)
-            .exclude(face__isnull=True).select_related("user")
-        ):
-            if _valid_descriptor(t.face):
-                candidates.append(("teacher", t, t.face))
-    return candidates
-
-
-def _match_face(desc, candidates):
-    """Eng yaqin nomzodni topadi. Topilsa (kind, obj, best_d, second_d, limit), aks holda (None, None, ...)."""
-    if not candidates:
-        return None, None, 9.0, 9.0, THRESHOLD
-
-    scored = sorted(
-        ((_dist(desc, face), kind, obj) for kind, obj, face in candidates),
-        key=lambda c: c[0],
-    )
-    best_d, kind, obj = scored[0]
-    second_d = next(
-        (d for d, k, o in scored[1:] if not (k == kind and o.pk == obj.pk)),
-        9.0,
-    )
-    limit = TEACHER_THRESHOLD if kind == "teacher" else THRESHOLD
-    if best_d < limit and (second_d - best_d) >= MARGIN:
-        return kind, obj, best_d, second_d, limit
-    return None, None, best_d, second_d, limit
+    if frames < 2:
+        return False, "Yuz yetarlicha kadrda kuzatilmadi. Kameraga qarab turing."
+    return True, ""
 
 
 def _maybe_adapt_face(student, new_desc, best_d, second_d, res):
@@ -181,7 +124,10 @@ def _maybe_adapt_face(student, new_desc, best_d, second_d, res):
         student.face = blended
         student.face_updated_at = timezone.now()
         student.face_adapt_count = (student.face_adapt_count or 0) + 1
-        student.save(update_fields=["face", "face_updated_at", "face_adapt_count"])
+        fields = ["face", "face_updated_at", "face_adapt_count"]
+        if append_diverse_sample(student, new_desc):
+            fields.append("face_samples")
+        student.save(update_fields=fields)
 
 
 def _is_real_image(f):
@@ -348,9 +294,12 @@ class DayMixin:
 # ---------- kiosk (talabalar uchun, login kerak emas) ----------
 
 SIGHT_ONLY_THRESHOLD = 0.48
+CORRIDOR_SIGHT_THRESHOLD = 0.55
 
 
-def _handle_sight_only(student, best_d, liveness=None, camera_name="", camera_room=""):
+def _handle_sight_only(
+    student, best_d, liveness=None, camera_name="", camera_room="", camera_role="classroom"
+):
     """Boshqa kamerada allaqachon o'tgan talabaning joylashuvini xavfsiz qayd etish.
     Davomat yozmaydi va yuz shablonini yangilamaydi."""
     if isinstance(liveness, dict):
@@ -361,13 +310,22 @@ def _handle_sight_only(student, best_d, liveness=None, camera_name="", camera_ro
                 "spoof": True,
                 "error": "Rasm/ekran rad etildi.",
             }
-    if best_d >= SIGHT_ONLY_THRESHOLD:
+    limit = CORRIDOR_SIGHT_THRESHOLD if camera_role == "corridor" else SIGHT_ONLY_THRESHOLD
+    if best_d >= limit:
         return {"ok": False, "sight_only": True, "error": "Aniq tanilmadi"}
 
-    sight = record_camera_sighting(
-        student, camera_name=camera_name, camera_room=camera_room
+    movement = update_student_presence(
+        student,
+        camera_role=camera_role,
+        camera_name=camera_name,
+        camera_room=camera_room,
+        allow_create=False,
     )
-    return {
+    sight_room = camera_room or (movement.get("room", "") if movement else "")
+    sight = record_camera_sighting(
+        student, camera_name=camera_name, camera_room=sight_room
+    )
+    res = {
         "ok": True,
         "sight_only": True,
         "already": True,
@@ -378,6 +336,9 @@ def _handle_sight_only(student, best_d, liveness=None, camera_name="", camera_ro
         "room": sight.room,
         "time": timezone.localtime(sight.seen_at).strftime("%H:%M"),
     }
+    if movement:
+        res["movement"] = movement
+    return res
 
 
 def _active_rooms():
@@ -397,6 +358,22 @@ class KioskView(TemplateView):
         context = super().get_context_data(**kwargs)
         context["rooms"] = _active_rooms()
         return context
+
+
+class KioskPresenceView(View):
+    """Kiosk uchun jonli sinfdagi talabalar soni va chiqish-qaytish holatini qaytaradi."""
+    http_method_names = ["get"]
+
+    def get(self, request, *args, **kwargs):
+        room = str(request.GET.get("room") or "").strip()[:50]
+        camera_name = str(request.GET.get("camera_name") or "").strip()[:60]
+        ping = request.GET.get("ping") == "1"
+        timeout_events = (
+            mark_stale_classroom_absences(room=room, camera_name=camera_name)
+            if ping else []
+        )
+        stats = get_room_presence_stats(room=room)
+        return JsonResponse({"ok": True, **stats, "timeout_events": timeout_events})
 
 
 class CheckinView(View):
@@ -434,131 +411,224 @@ class CheckinView(View):
         # Muvaffaqiyatli urinishda hisoblagich o'chirilmaydi (limitni aylanib o'tishning oldini oladi)
         return self.mark(student)
 
-    def check_face(self, request, desc, liveness=None, teacher_only=False, strict=False, camera_room="", camera_name=""):
+    def check_face(
+        self,
+        request,
+        desc,
+        liveness=None,
+        teacher_only=False,
+        strict=False,
+        camera_room="",
+        camera_name="",
+        camera_role="classroom",
+    ):
         if not _valid_descriptor(desc):
             return JsonResponse({"ok": False, "error": "Yuz aniqlanmadi"})
 
-        live_ok, live_err = _verify_liveness(liveness, strict=strict)
-        if not live_ok:
-            return JsonResponse({"ok": False, "spoof": True, "error": live_err})
+        role = "corridor" if camera_role == "corridor" else "classroom"
+        if role != "corridor":
+            live_ok, live_err = _verify_liveness(liveness, strict=strict or teacher_only)
+            if not live_ok:
+                return JsonResponse({"ok": False, "spoof": True, "error": live_err})
 
-        candidates = _load_face_candidates(
-            students_qs=Student.objects.none() if teacher_only else None,
+        index = get_face_index(
+            include_students=not teacher_only,
             include_teachers=True,
         )
-        if not candidates:
+        if index.sample_count == 0:
             return JsonResponse({"ok": False, "error": "Tanilmadi"})
 
-        kind, obj, best_d, second_d, limit = _match_face(desc, candidates)
+        kind, obj, best_d, second_d, limit = index.match(desc)
         if kind == "teacher":
+            if role == "corridor":
+                return JsonResponse({"ok": False, "error": "Talaba topilmadi"})
             return self.login_teacher(request, obj)
         if kind == "student":
+            if role == "corridor":
+                return JsonResponse(
+                    _handle_sight_only(
+                        obj,
+                        best_d,
+                        liveness=liveness,
+                        camera_name=camera_name,
+                        camera_room=camera_room,
+                        camera_role="corridor",
+                    )
+                )
             res = mark_attendance(obj, camera_room=camera_room)
             _maybe_adapt_face(obj, desc, best_d, second_d, res)
-            record_camera_sighting(obj, camera_name=camera_name, camera_room=camera_room)
+            mv = None
+            if res.get("ok"):
+                mv = update_student_presence(
+                    obj,
+                    camera_role="classroom",
+                    camera_name=camera_name,
+                    camera_room=camera_room,
+                    allow_create=True,
+                )
+                if mv:
+                    res["movement"] = mv
+            sight_room = camera_room or (mv.get("room", "") if mv else "")
+            record_camera_sighting(obj, camera_name=camera_name, camera_room=sight_room)
             return JsonResponse(res)
 
         resp = {"ok": False, "error": "Tanilmadi"}
         if settings.DEBUG:  # faqat DEBUG=True da sabab ko'rinadi
             resp["debug"] = (
                 f"masofa={best_d:.2f}, chegara={limit}, "
-                f"ikkinchi={second_d:.2f}, nomzodlar={len(candidates)}"
+                f"ikkinchi={second_d:.2f}, nomzodlar={index.owner_count}"
             )
         return JsonResponse(resp)
 
-    def check_batch(self, request, items, strict=False, default_room="", default_name=""):
+    def check_batch(
+        self,
+        request,
+        items,
+        strict=False,
+        default_room="",
+        default_name="",
+        default_role="classroom",
+    ):
         """Bir nechta yuzni bir so'rovda tekshirish (100+ talaba uchun video oqimi)."""
         if len(items) > MAX_BATCH_FACES:
             items = items[:MAX_BATCH_FACES]
 
-        candidates = _load_face_candidates(include_teachers=True)
-        results = []
-        seen_students = {}
+        slot_results = [None] * len(items)
+        match_queue = []
 
         for idx, item in enumerate(items):
             if not isinstance(item, dict):
-                results.append({"index": idx, "ok": False, "error": "Noto'g'ri element"})
+                slot_results[idx] = {"index": idx, "ok": False, "error": "Noto'g'ri element"}
                 continue
 
             track_id = item.get("track_id")
             desc = item.get("descriptor")
             item_room = str(item.get("camera_room") or default_room or "").strip()[:50]
             item_name = str(item.get("camera_name") or default_name or "").strip()[:60]
-            sight_only = bool(item.get("sight_only"))
+            item_role = "corridor" if (item.get("camera_role") or default_role) == "corridor" else "classroom"
+            sight_only = bool(item.get("sight_only")) or item_role == "corridor"
             if not _valid_descriptor(desc):
-                results.append({"index": idx, "track_id": track_id, "ok": False, "error": "Yuz aniqlanmadi"})
+                slot_results[idx] = {"index": idx, "track_id": track_id, "ok": False, "error": "Yuz aniqlanmadi"}
                 continue
 
             liveness = item.get("liveness")
             if not sight_only:
                 live_ok, live_err = _verify_liveness(liveness, strict=strict)
                 if not live_ok:
-                    results.append({
+                    slot_results[idx] = {
                         "index": idx,
                         "track_id": track_id,
                         "ok": False,
                         "spoof": True,
                         "error": live_err,
-                    })
+                    }
                     continue
 
-            kind, obj, best_d, second_d, limit = _match_face(desc, candidates)
+            distance_hint = bool(item.get("distance_hint"))
+            match_queue.append((
+                idx, track_id, desc, item_room, item_name, item_role, liveness, sight_only, distance_hint
+            ))
+
+        if match_queue:
+            index = get_face_index(include_students=True, include_teachers=True)
+            matches = index.match_many(
+                [q[2] for q in match_queue],
+                [q[8] for q in match_queue],
+            )
+        else:
+            matches = []
+
+        seen_students = {}
+        seen_descriptors = {}
+        for (idx, track_id, desc, item_room, item_name, item_role, liveness, sight_only, _distance_hint), (
+            kind, obj, best_d, second_d, _limit
+        ) in zip(match_queue, matches):
             if kind is None:
                 resp = {"index": idx, "track_id": track_id, "ok": False, "error": "Tanilmadi"}
                 if settings.DEBUG:
                     resp["debug"] = f"masofa={best_d:.2f}, ikkinchi={second_d:.2f}"
-                results.append(resp)
+                slot_results[idx] = resp
                 continue
 
             if kind == "teacher":
                 if sight_only:
-                    results.append({
+                    slot_results[idx] = {
                         "index": idx,
                         "track_id": track_id,
                         "ok": False,
                         "sight_only": True,
                         "error": "Talaba topilmadi",
-                    })
+                    }
                     continue
                 teacher_redirect = None
                 if not seen_students:
                     login(request, obj.user, backend="django.contrib.auth.backends.ModelBackend")
                     request.session.set_expiry(TEACHER_SESSION_SECONDS)
                     teacher_redirect = f"{reverse('profile')}?date={timezone.localdate():%Y-%m-%d}"
-                results.append({
+                slot_results[idx] = {
                     "index": idx,
                     "track_id": track_id,
                     "ok": True,
                     "teacher": True,
                     "name": obj.full_name,
                     **({"redirect": teacher_redirect} if teacher_redirect else {}),
-                })
+                }
                 continue
 
-            seen_key = (obj.pk, item_name.casefold(), item_room.casefold(), sight_only)
+            seen_key = (obj.pk, item_name.casefold(), item_room.casefold(), item_role, sight_only)
             if seen_key in seen_students:
-                prev = dict(seen_students[seen_key])
-                prev.update({"index": idx, "track_id": track_id})
-                results.append(prev)
+                if math.dist(desc, seen_descriptors[seen_key]) < DUPLICATE_FACE_DISTANCE:
+                    prev = dict(seen_students[seen_key])
+                    prev.update({"index": idx, "track_id": track_id})
+                    slot_results[idx] = prev
+                else:
+                    slot_results[idx] = {
+                        "index": idx,
+                        "track_id": track_id,
+                        "ok": False,
+                        "error": "Tanilmadi",
+                    }
                 continue
 
             if sight_only:
                 res = _handle_sight_only(
-                    obj, best_d, liveness=liveness, camera_name=item_name, camera_room=item_room
+                    obj,
+                    best_d,
+                    liveness=liveness,
+                    camera_name=item_name,
+                    camera_room=item_room,
+                    camera_role=item_role,
                 )
                 res.update({"index": idx, "track_id": track_id})
                 seen_students[seen_key] = res
-                results.append(res)
+                seen_descriptors[seen_key] = desc
+                slot_results[idx] = res
                 continue
 
             res = mark_attendance(obj, camera_room=item_room)
             _maybe_adapt_face(obj, desc, best_d, second_d, res)
-            record_camera_sighting(obj, camera_name=item_name, camera_room=item_room)
+            mv = None
+            if res.get("ok"):
+                mv = update_student_presence(
+                    obj,
+                    camera_role="classroom",
+                    camera_name=item_name,
+                    camera_room=item_room,
+                    allow_create=True,
+                )
+                if mv:
+                    res["movement"] = mv
+            sight_room = item_room or (mv.get("room", "") if mv else "")
+            record_camera_sighting(obj, camera_name=item_name, camera_room=sight_room)
             res.update({"index": idx, "track_id": track_id, "student_id": obj.pk})
             seen_students[seen_key] = res
-            results.append(res)
+            seen_descriptors[seen_key] = desc
+            slot_results[idx] = res
 
-        return JsonResponse({"ok": True, "results": results})
+        payload = {"ok": True, "results": slot_results}
+        if default_role == "classroom":
+            payload["room_stats"] = get_room_presence_stats(room=default_room)
+        return JsonResponse(payload)
 
     def _face_rate_limited(self, request):
         limit = getattr(settings, "FACE_RATE_LIMIT", FACE_RATE_LIMIT)
@@ -593,10 +663,16 @@ class CheckinView(View):
         strict = bool(data.get("strict"))
         default_room = str(data.get("camera_room") or "").strip()[:50]
         default_name = str(data.get("camera_name") or "").strip()[:60]
+        default_role = "corridor" if data.get("camera_role") == "corridor" else "classroom"
         items = data.get("items")
         if isinstance(items, list):
             return self.check_batch(
-                request, items, strict=strict, default_room=default_room, default_name=default_name
+                request,
+                items,
+                strict=strict,
+                default_room=default_room,
+                default_name=default_name,
+                default_role=default_role,
             )
 
         return self.check_face(
@@ -607,6 +683,7 @@ class CheckinView(View):
             strict=strict,
             camera_room=default_room,
             camera_name=default_name,
+            camera_role=default_role,
         )
 
 
@@ -654,15 +731,17 @@ class VideoAttendanceBatchView(StaffOrTeacherMixin, View):
                 return JsonResponse({"ok": False, "error": "Guruhga ruxsat yo'q"}, status=403)
             students_qs = students_qs.filter(group_id=int(raw_gid))
 
-        candidates = _load_face_candidates(students_qs=students_qs, include_teachers=False)
-        if not candidates:
+        index = get_face_index(students_qs=students_qs, include_teachers=False)
+        if index.sample_count == 0:
             return JsonResponse({
                 "ok": False,
                 "error": "Yuzi kiritilgan talabalar topilmadi (avval guruh va talaba yuzini kiriting).",
             })
 
-        results = []
+        slot_results = {}
+        match_queue = []
         seen_students = {}
+        seen_descriptors = {}
         summary = {
             "matched": 0, "marked_new": 0, "already": 0,
             "wrong_room": 0, "spoof": 0, "unknown": 0, "failed": 0,
@@ -678,7 +757,7 @@ class VideoAttendanceBatchView(StaffOrTeacherMixin, View):
             sight_only = bool(item.get("sight_only")) and source == "camera"
             if not _valid_descriptor(desc):
                 summary["unknown"] += 1
-                results.append({"index": idx, "track_id": track_id, "ok": False, "error": "Yuz noto'g'ri"})
+                slot_results[idx] = {"index": idx, "track_id": track_id, "ok": False, "error": "Yuz noto'g'ri"}
                 continue
 
             liveness = item.get("liveness")
@@ -686,31 +765,51 @@ class VideoAttendanceBatchView(StaffOrTeacherMixin, View):
                 live_ok, live_err = _verify_liveness(liveness, strict=strict)
                 if not live_ok:
                     summary["spoof"] += 1
-                    results.append({
+                    slot_results[idx] = {
                         "index": idx, "track_id": track_id, "ok": False, "spoof": True, "error": live_err
-                    })
+                    }
                     continue
             elif source != "camera":
                 frames = liveness.get("frames", 0) if isinstance(liveness, dict) else 0
                 if not isinstance(frames, int) or isinstance(frames, bool) or frames < 2:
                     summary["unknown"] += 1
-                    results.append({
+                    slot_results[idx] = {
                         "index": idx, "track_id": track_id, "ok": False,
                         "error": "Videoda yuz kamida 2 kadrda ko'rinishi kerak",
-                    })
+                    }
                     continue
 
-            kind, obj, best_d, second_d, _ = _match_face(desc, candidates)
+            distance_hint = bool(item.get("distance_hint"))
+            match_queue.append((
+                idx, track_id, desc, item_room, item_name, liveness, sight_only, distance_hint
+            ))
+
+        matches = index.match_many(
+            [q[2] for q in match_queue],
+            [q[7] for q in match_queue],
+        ) if match_queue else []
+        for (idx, track_id, desc, item_room, item_name, liveness, sight_only, _distance_hint), (
+            kind, obj, best_d, second_d, _limit
+        ) in zip(match_queue, matches):
             if kind != "student":
                 summary["unknown"] += 1
-                results.append({"index": idx, "track_id": track_id, "ok": False, "error": "Tanilmadi"})
+                slot_results[idx] = {"index": idx, "track_id": track_id, "ok": False, "error": "Tanilmadi"}
                 continue
 
             seen_key = (obj.pk, item_name.casefold(), item_room.casefold(), sight_only)
             if seen_key in seen_students:
-                prev = dict(seen_students[seen_key])
-                prev.update({"index": idx, "track_id": track_id})
-                results.append(prev)
+                if math.dist(desc, seen_descriptors[seen_key]) < DUPLICATE_FACE_DISTANCE:
+                    prev = dict(seen_students[seen_key])
+                    prev.update({"index": idx, "track_id": track_id})
+                    slot_results[idx] = prev
+                else:
+                    summary["unknown"] += 1
+                    slot_results[idx] = {
+                        "index": idx,
+                        "track_id": track_id,
+                        "ok": False,
+                        "error": "Tanilmadi",
+                    }
                 continue
 
             if sight_only:
@@ -719,6 +818,7 @@ class VideoAttendanceBatchView(StaffOrTeacherMixin, View):
                 )
                 res.update({"index": idx, "track_id": track_id})
                 seen_students[seen_key] = res
+                seen_descriptors[seen_key] = desc
                 if res.get("ok"):
                     summary["matched"] += 1
                     summary["already"] += 1
@@ -726,17 +826,31 @@ class VideoAttendanceBatchView(StaffOrTeacherMixin, View):
                     summary["spoof"] += 1
                 else:
                     summary["failed"] += 1
-                results.append(res)
+                slot_results[idx] = res
                 continue
 
             summary["matched"] += 1
 
             res = mark_attendance(obj, camera_room=item_room)
+            sight_cam = item_name or ("Video fayl" if source == "video_file" else "Video kamera")
             if source == "camera":
                 _maybe_adapt_face(obj, desc, best_d, second_d, res)
-                record_camera_sighting(obj, camera_name=item_name, camera_room=item_room)
+            mv = None
+            if res.get("ok"):
+                mv = update_student_presence(
+                    obj,
+                    camera_role="classroom",
+                    camera_name=sight_cam,
+                    camera_room=item_room,
+                    allow_create=True,
+                )
+                if mv:
+                    res["movement"] = mv
+            sight_room = item_room or (mv.get("room", "") if mv else "")
+            record_camera_sighting(obj, camera_name=sight_cam, camera_room=sight_room)
             res.update({"index": idx, "track_id": track_id, "student_id": obj.pk})
             seen_students[seen_key] = res
+            seen_descriptors[seen_key] = desc
             if res.get("ok"):
                 if res.get("already"):
                     summary["already"] += 1
@@ -746,8 +860,9 @@ class VideoAttendanceBatchView(StaffOrTeacherMixin, View):
                 summary["wrong_room"] += 1
             else:
                 summary["failed"] += 1
-            results.append(res)
+            slot_results[idx] = res
 
+        results = [slot_results[i] for i in sorted(slot_results)]
         return JsonResponse({"ok": True, "results": results, "summary": summary})
 
 
@@ -764,18 +879,30 @@ class EnrollPageView(StaffOrTeacherMixin, TemplateView):
         return context
 
 
+def _parse_enroll_payload(request):
+    try:
+        descriptor = json.loads(request.POST.get("descriptor", ""))
+    except json.JSONDecodeError:
+        descriptor = None
+    if not _valid_descriptor(descriptor):
+        return None, None
+    try:
+        raw_samples = json.loads(request.POST.get("descriptors", "[]"))
+    except json.JSONDecodeError:
+        raw_samples = []
+    if not isinstance(raw_samples, list):
+        raw_samples = []
+    return descriptor, select_diverse_samples(raw_samples, baseline=descriptor)
+
+
 class SaveFaceView(StaffOrTeacherMixin, View):
     http_method_names = ["post"]
 
     def post(self, request, student_id):
         student = get_object_or_404(self.get_students(), pk=student_id)
 
-        try:
-            descriptor = json.loads(request.POST.get("descriptor", ""))
-        except json.JSONDecodeError:
-            descriptor = None
-
-        if not _valid_descriptor(descriptor):
+        descriptor, samples = _parse_enroll_payload(request)
+        if descriptor is None:
             return JsonResponse({"ok": False, "error": "Yuz ma'lumoti noto'g'ri"}, status=400)
 
         photo = request.FILES.get("photo")
@@ -789,9 +916,10 @@ class SaveFaceView(StaffOrTeacherMixin, View):
             student.photo.save(f"student_{student.id}.jpg", photo, save=False)
 
         student.face = descriptor
+        student.face_samples = samples
         student.face_updated_at = timezone.now()
         student.face_adapt_count = 0
-        student.save(update_fields=["face", "photo", "face_updated_at", "face_adapt_count"])
+        student.save(update_fields=["face", "face_samples", "photo", "face_updated_at", "face_adapt_count"])
         return JsonResponse({"ok": True})
 
 
@@ -819,14 +947,12 @@ class SaveTeacherFaceView(StaffOrTeacherMixin, View):
 
     def post(self, request, teacher_id):
         teacher = _teacher_target(request, teacher_id)
-        try:
-            descriptor = json.loads(request.POST.get("descriptor", ""))
-        except json.JSONDecodeError:
-            descriptor = None
-        if not _valid_descriptor(descriptor):
+        descriptor, samples = _parse_enroll_payload(request)
+        if descriptor is None:
             return JsonResponse({"ok": False, "error": "Yuz ma'lumoti noto'g'ri"}, status=400)
         teacher.face = descriptor
-        teacher.save(update_fields=["face"])
+        teacher.face_samples = samples
+        teacher.save(update_fields=["face", "face_samples"])
         return JsonResponse({"ok": True})
 
 
@@ -856,11 +982,7 @@ class TeacherProfileView(TeacherOnlyMixin, DayMixin, TemplateView):
 
         # tanlangan kun (?date=), tanlanmasa bugun: shu kunga tushadigan darslar
         sched_day = self.get_day()
-        day_qs = schedule_qs.filter(
-            weekday=sched_day.weekday(),
-            semester__start_date__lte=sched_day,
-            semester__end_date__gte=sched_day,
-        )
+        day_qs = schedule_qs.for_day(sched_day)
         sched_group = self.get_group_id()
         if sched_group:
             day_qs = day_qs.filter(group_id=sched_group)
@@ -1046,6 +1168,17 @@ class LessonSaveView(TeacherOnlyMixin, View):
         return redirect(_profile_url(lesson))
 
 
+def _opt_date(raw):
+    """Ixtiyoriy YYYY-MM-DD sana matnini date ga o'giradi; bo'sh bo'lsa None, xato bo'lsa ValueError."""
+    val = (raw or "").strip()
+    if not val:
+        return None
+    d = parse_date(val)
+    if d is None:
+        raise ValueError
+    return d
+
+
 class ScheduleCreateView(TeacherOnlyMixin, View):
     """Ustoz o'z guruhi uchun haftalik dars jadvaliga qator qo'shadi."""
     http_method_names = ["post"]
@@ -1061,6 +1194,8 @@ class ScheduleCreateView(TeacherOnlyMixin, View):
                 weekday=int(p.get("weekday", "")),
                 start_time=parse_time(p.get("start_time", "")),
                 end_time=parse_time(p.get("end_time", "")),
+                valid_from=_opt_date(p.get("valid_from")),
+                valid_until=_opt_date(p.get("valid_until")),
                 subject=p.get("subject", "").strip()[:150],
                 room=p.get("room", "").strip()[:50],
                 tur=p.get("tur", "amaliy"),
@@ -1401,6 +1536,18 @@ class BoardView(StaffOrTeacherMixin, DayMixin, TemplateView):
             .select_related("student", "student__group", "lesson")
             .order_by("-seen_at")
         )
+        presences_qs = StudentPresence.objects.filter(date=day, student__in=students)
+        in_room_count = presences_qs.filter(status=StudentPresence.STATUS_IN).count()
+        out_room_count = presences_qs.filter(status=StudentPresence.STATUS_OUT).count()
+        movement_list = (
+            StudentMovementEvent.objects.filter(
+                date=day,
+                student__in=students,
+                event__in=[StudentMovementEvent.EVENT_LEFT, StudentMovementEvent.EVENT_RETURNED],
+            )
+            .select_related("student", "student__group", "lesson")
+            .order_by("-occurred_at", "-id")[:50]
+        )
 
         context.update({
             "day": day,
@@ -1413,6 +1560,9 @@ class BoardView(StaffOrTeacherMixin, DayMixin, TemplateView):
             "absent": absent,
             "excused": excused,
             "wrong_room_list": wrong_room_list,
+            "in_room_count": in_room_count,
+            "out_room_count": out_room_count,
+            "movement_list": movement_list,
             "came_count": came.count(),
             "excused_count": excused.count(),
             "absent_count": absent.count(),
@@ -1481,26 +1631,47 @@ class StudentLocateView(StaffOrTeacherMixin, DayMixin, TemplateView):
                 date=day, student_id__in=latest_by_student.keys()
             ).values_list("student_id", flat=True)
         )
+        presence_by_student = {
+            p.student_id: p
+            for p in StudentPresence.objects.filter(
+                date=day, student_id__in=latest_by_student.keys()
+            ).order_by("-last_in_seen_at")
+        }
+        wrong_room_by_student = {
+            w.student_id: w
+            for w in WrongRoomSighting.objects.filter(
+                date=day, student_id__in=latest_by_student.keys()
+            ).order_by("-seen_at")
+        }
         slot_room_cache = {}
         latest_rows = []
         for s in latest_by_student.values():
+            wrong_room_record = wrong_room_by_student.get(s.student_id)
             expected_room = ""
-            if is_today and s.student.group_id:
+            if wrong_room_record:
+                expected_room = wrong_room_record.expected_room
+            elif is_today and s.student.group_id:
                 gid = s.student.group_id
                 if gid not in slot_room_cache:
                     slot = find_current_slot(s.student.group, now)
                     slot_room_cache[gid] = slot.room.strip() if slot and slot.room else ""
                 expected_room = slot_room_cache[gid]
-            wrong_room = bool(
+            wrong_room = bool(wrong_room_record) or bool(
                 s.room and expected_room and s.room.casefold() != expected_room.casefold()
             )
+            presence = presence_by_student.get(s.student_id)
             latest_rows.append({
                 "sighting": s,
                 "student": s.student,
                 "count": sight_counts[s.student_id],
                 "came_today": s.student_id in came_ids,
+                "presence": presence,
                 "expected_room": expected_room,
                 "wrong_room": wrong_room,
+                "display_room": s.room or (presence.room if presence else ""),
+                "wrong_room_seen": (
+                    wrong_room_record.seen_room if wrong_room_record else s.room
+                ),
             })
 
         selected_student = None
@@ -1514,10 +1685,24 @@ class StudentLocateView(StaffOrTeacherMixin, DayMixin, TemplateView):
             selected_student = latest_rows[0]["student"]
 
         timeline = []
+        movement_timeline = []
         if selected_student is not None:
             timeline = list(
                 CameraSighting.objects.filter(date=day, student=selected_student)
                 .order_by("-seen_at", "-id")[:100]
+            )
+            selected_presence = (
+                StudentPresence.objects.filter(date=day, student=selected_student)
+                .order_by("-last_in_seen_at")
+                .first()
+            )
+            for sighting in timeline:
+                sighting.display_room = sighting.room or (
+                    selected_presence.room if selected_presence else ""
+                )
+            movement_timeline = list(
+                StudentMovementEvent.objects.filter(date=day, student=selected_student)
+                .order_by("-occurred_at", "-id")[:100]
             )
 
         context.update({
@@ -1534,6 +1719,7 @@ class StudentLocateView(StaffOrTeacherMixin, DayMixin, TemplateView):
             "active_camera_count": len(active_cameras),
             "selected_student": selected_student,
             "timeline": timeline,
+            "movement_timeline": movement_timeline,
         })
         return context
 

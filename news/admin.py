@@ -16,6 +16,8 @@ from .models import (
     PresentStudent,
     Semestr,
     Student,
+    StudentMovementEvent,
+    StudentPresence,
     WrongRoomSighting,
 )
 from users.models import Teacher
@@ -74,7 +76,7 @@ class TeacherAdmin(TeacherScopedAdmin):
     list_display = ("full_name", "user", "phone", "face_status", "is_active")
     list_filter = ("is_active",)
     search_fields = ("full_name", "phone", "user__username")
-    exclude = ("face",)  # biometrik ma'lumot qo'lda tahrirlanmaydi
+    exclude = ("face", "face_samples")  # biometrik ma'lumot qo'lda tahrirlanmaydi
 
     def scope_q(self, teacher):
         return Q(pk=teacher.pk)
@@ -150,7 +152,10 @@ class SemestrAdmin(admin.ModelAdmin):
 @admin.register(DarsJadvali)
 class DarsJadvaliAdmin(TeacherScopedAdmin):
     """Haftalik dars jadvali (bir semestr uchun). Ustoz faqat o'z guruhlariga yozadi."""
-    list_display = ("semester", "group", "weekday_name", "start_time", "end_time", "subject", "room", "teacher")
+    list_display = (
+        "semester", "group", "weekday_name", "start_time", "end_time",
+        "muddat_label", "subject", "room", "teacher",
+    )
     list_filter = (
         ("semester", admin.RelatedOnlyFieldListFilter),
         "weekday",
@@ -167,6 +172,10 @@ class DarsJadvaliAdmin(TeacherScopedAdmin):
     @admin.display(description="Hafta kuni", ordering="weekday")
     def weekday_name(self, obj):
         return obj.get_weekday_display()
+
+    @admin.display(description="Muddat")
+    def muddat_label(self, obj):
+        return obj.period_label
 
     def formfield_for_foreignkey(self, db_field, request, **kwargs):
         if db_field.name == "semester":
@@ -188,7 +197,7 @@ class StudentAdmin(TeacherScopedAdmin):
     )
     list_filter = (("group", admin.RelatedOnlyFieldListFilter), "is_active")
     search_fields = ("full_name", "pin")
-    exclude = ("face",)  # biometrik ma'lumot qo'lda tahrirlanmaydi
+    exclude = ("face", "face_samples")  # biometrik ma'lumot qo'lda tahrirlanmaydi
     readonly_fields = ("face_status", "face_adapt_count", "face_updated_at", "enroll_link", "created_by")
     own_groups_field = "group"
 
@@ -363,6 +372,40 @@ class CameraSightingAdmin(TeacherScopedAdmin):
     list_display = ("student", "date", "camera_name", "room", "seen_at")
     list_filter = ("date", "room", "camera_name", ("student__group", admin.RelatedOnlyFieldListFilter))
     search_fields = ("student__full_name", "student__pin", "camera_name", "room")
+    date_hierarchy = "date"
+
+    def scope_q(self, teacher):
+        return Q(student__group__teacher=teacher)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(StudentPresence)
+class StudentPresenceAdmin(TeacherScopedAdmin):
+    list_display = ("student", "date", "room", "status", "exit_count", "away_seconds_total", "last_in_seen_at")
+    list_filter = ("date", "status", "room", ("student__group", admin.RelatedOnlyFieldListFilter))
+    search_fields = ("student__full_name", "room")
+    date_hierarchy = "date"
+
+    def scope_q(self, teacher):
+        return Q(student__group__teacher=teacher)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(StudentMovementEvent)
+class StudentMovementEventAdmin(TeacherScopedAdmin):
+    list_display = ("student", "date", "event", "source", "room", "duration_seconds", "occurred_at")
+    list_filter = ("date", "event", "source", "room", ("student__group", admin.RelatedOnlyFieldListFilter))
+    search_fields = ("student__full_name", "room", "camera_name")
     date_hierarchy = "date"
 
     def scope_q(self, teacher):

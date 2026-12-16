@@ -4,6 +4,7 @@
   const cfg = document.getElementById("cfg").dataset;
   const PROFILE_URL = cfg.profileUrl;
   const CHECKIN_URL = cfg.checkinUrl;
+  const PRESENCE_URL = cfg.presenceUrl || "";
 
   const camGrid = document.getElementById("camGrid");
   const addCamBtn = document.getElementById("addCamBtn");
@@ -12,7 +13,7 @@
   const feedEl = document.getElementById("feed");
   const statNew = document.getElementById("statNew");
   const statSpoof = document.getElementById("statSpoof");
-  const csrf = document.querySelector("[name=csrfmiddlewaretoken]").value;
+  const csrf = window.DavomatLiveness.getCsrfToken();
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let pinBusy = false;
@@ -52,9 +53,58 @@
     }
   }
 
+  function clearFeed() {
+    feedEl.innerHTML = '<li class="empty">Dars vaqti emas</li>';
+  }
+
+  function formatDuration(sec) {
+    if (!sec || sec < 60) return `${sec || 0} sek`;
+    return `${Math.round(sec / 60)} daq`;
+  }
+
+  function pushMovementFeed(mv) {
+    if (!mv || (mv.event !== "left" && mv.event !== "returned")) return;
+    const key = mv.id ? `mv:${mv.id}` : `mv:${mv.student_id}:${mv.event}:${mv.time}:${mv.away_seconds || mv.duration_seconds || 0}`;
+    if (seenFeedKeys.has(key)) return;
+    seenFeedKeys.add(key);
+
+    if (mv.event === "left") {
+      const srcLabel = mv.source === "timeout" ? "Sinfda ko'rinmadi" : "Koridor kamerasi";
+      addFeedItem("warn", mv.name, `${mv.room || "Sinf"} · ${srcLabel} · ${mv.time}`, "Chiqdi");
+      if (!pinBusy) {
+        showMsg(`<div class="name">${esc(mv.name)} — Chiqdi</div><div class="sub">${esc(mv.room || "Sinf")} · ${esc(srcLabel)} · ${esc(mv.time)}</div>`);
+      }
+      return;
+    }
+
+    const away = mv.away_seconds || mv.duration_seconds || 0;
+    const awayTxt = away ? ` · ${formatDuration(away)} tashqarida` : "";
+    addFeedItem("info", mv.name, `${mv.room || "Sinf"} · ${mv.time}${awayTxt}`, "Qaytdi");
+    if (!pinBusy) {
+      showMsg(`<div class="name">${esc(mv.name)} — Qaytdi</div><div class="sub">${esc(mv.room || "Sinf")}${esc(awayTxt)}</div>`);
+    }
+  }
+
+  function renderSlotBadge(slot) {
+    if (!slot.presenceBadge) return;
+    const vis = slot.lastVisibleCount || 0;
+    if (slot.roleSelect && slot.roleSelect.value === "corridor") {
+      slot.presenceBadge.innerHTML =
+        `<span>Koridor rejimi</span><span>Kadrda: <strong>${vis}</strong></span>`;
+      return;
+    }
+    const st = slot.lastStats || { in_room: 0, out: 0, group_total: 0 };
+    const totalTxt = st.group_total ? ` / ${st.group_total}` : "";
+    const outTxt = st.out > 0 ? ` · <span class="out-cnt">Tashqarida: ${st.out}</span>` : "";
+    slot.presenceBadge.innerHTML =
+      `<span>Kadrda: <strong>${vis}</strong></span>` +
+      `<span>Sinfda: <strong>${st.in_room}${esc(totalTxt)}</strong>${outTxt}</span>`;
+  }
+
   async function postJson(payload) {
     const res = await fetch(CHECKIN_URL, {
       method: "POST",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
       body: JSON.stringify(payload),
     });
@@ -192,11 +242,16 @@
       `<div class="cam-card-head">` +
         `<span class="cam-card-title">${esc(title)}</span>` +
         `<select aria-label="${esc(title)} tanlash"></select>` +
-        `<input type="text" class="cam-room" list="roomOptions" placeholder="Xona" maxlength="50" aria-label="${esc(title)} xonasi">` +
+        `<select class="cam-role" aria-label="${esc(title)} turi">` +
+          `<option value="classroom">Sinf xonasi</option>` +
+          `<option value="corridor">Koridor</option>` +
+        `</select>` +
+        `<input type="text" class="cam-room" list="roomOptions" placeholder="Xona" maxlength="50" autocomplete="off" spellcheck="false" aria-label="${esc(title)} xonasi">` +
         `<label class="cam-mirror-lbl"><input type="checkbox" checked> Oynali</label>` +
         `<button type="button" class="btn-sm cam-retry">Qayta</button>` +
         `<button type="button" class="btn-sm btn-close cam-remove" title="Yopish" hidden>×</button>` +
       `</div>` +
+      `<div class="cam-presence-badge"></div>` +
       `<div class="cam-stage">` +
         `<video class="mirrored" autoplay muted playsinline></video>` +
         `<canvas></canvas>` +
@@ -220,6 +275,8 @@
       video: card.querySelector("video"),
       canvas: card.querySelector("canvas"),
       select: card.querySelector("select"),
+      roleSelect: card.querySelector(".cam-role"),
+      presenceBadge: card.querySelector(".cam-presence-badge"),
       roomInput,
       mirrorCheck: card.querySelector(".cam-mirror-lbl input"),
       retryBtn: card.querySelector(".cam-retry"),
@@ -228,15 +285,26 @@
       probeCtx: probeCanvas.getContext("2d", { willReadFrequently: true }),
       prevProbe: null,
       frozenBlackTicks: 0,
+      lastVisibleCount: 0,
+      lastStats: null,
+      lastPingAt: 0,
+      pinging: false,
       sending: false,
       active: true,
       tracker: new window.DavomatLiveness.FaceTracker({
         strict: strictToggle.checked,
-        retryMs: 3000,
+        retryMs: 2000,
         sharedRecentStudents,
         cameraKey: title,
       }),
     };
+    renderSlotBadge(slot);
+
+    slot.roleSelect.addEventListener("change", () => {
+      slot.tracker.setCameraRole(slot.roleSelect.value);
+      slot.tracker.reset(false);
+      renderSlotBadge(slot);
+    });
 
     slot.mirrorCheck.addEventListener("change", () => {
       slot.video.classList.toggle("mirrored", slot.mirrorCheck.checked);
@@ -327,11 +395,22 @@
     if (!slot.active || slot.video.readyState < 2 || slot.video.videoWidth <= 0) return 0;
 
     const t0 = performance.now();
-    const dets = await window.DavomatLiveness.detectFaces(slot.video, { minConfidence: 0.35, maxResults: 60 });
+    const dets = await window.DavomatLiveness.detectFaces(slot.video, {
+      minConfidence: 0.35,
+      maxResults: 40,
+      inputSize: 320,
+    });
     const elapsed = performance.now() - t0;
 
     const tracks = slot.tracker.update(dets, slot.video);
     slot.tracker.drawOverlay(slot.canvas, slot.video, slot.mirrorCheck.checked);
+    slot.lastVisibleCount = dets.length;
+    renderSlotBadge(slot);
+
+    const camRoom = slot.roomInput.value.trim();
+    const camRole = slot.roleSelect ? slot.roleSelect.value : "classroom";
+    slot.tracker.setCameraRole(camRole);
+    slot.tracker.setCameraKey(`${slot.title}|${camRole}|${camRoom}`);
 
     const spoofs = tracks.filter((t) => t.state === "spoof" && Date.now() - t.lastSeen < 600);
     if (dets.length === 0 && isSlotCameraBlocked(slot)) {
@@ -339,25 +418,52 @@
       slot.miniMsg.textContent = "Kamera yopiq/qora ko'rinmoqda (parda yoki ruxsatni tekshiring)";
     } else if (dets.length === 0) {
       slot.stage.className = "cam-stage";
-      slot.miniMsg.textContent = "Kamerada yuz yo'q...";
+      slot.miniMsg.textContent = camRole === "corridor" ? "Koridor bo'sh..." : "Kamerada yuz yo'q...";
     } else if (spoofs.length > 0) {
       slot.stage.className = "cam-stage warn";
       slot.miniMsg.textContent = "Soxta / harakatsiz rasm aniqlandi!";
     } else {
       slot.stage.className = "cam-stage";
-      slot.miniMsg.textContent = `${dets.length} ta yuz · tekshirilmoqda...`;
+      slot.miniMsg.textContent = strictToggle.checked
+        ? `${dets.length} ta yuz · jonlilik tekshirilmoqda...`
+        : `${dets.length} ta yuz · aniqlanmoqda...`;
+    }
+
+    if (camRole === "classroom" && PRESENCE_URL && !slot.pinging && Date.now() - slot.lastPingAt >= 10000) {
+      slot.pinging = true;
+      slot.lastPingAt = Date.now();
+      const qs = new URLSearchParams({ room: camRoom, camera_name: slot.title, ping: "1" });
+      fetch(`${PRESENCE_URL}?${qs.toString()}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((st) => {
+          if (!slot.active || !st || !st.ok) return;
+          slot.lastStats = st;
+          renderSlotBadge(slot);
+          if (st.schedule_closed) {
+            clearFeed();
+            return;
+          }
+          for (const ev of st.timeout_events || []) pushMovementFeed(ev);
+          for (const ev of (st.recent_events || []).slice().reverse()) pushMovementFeed(ev);
+        })
+        .catch(() => {})
+        .finally(() => { slot.pinging = false; });
     }
 
     if (slot.sending) return elapsed;
-    const camRoom = slot.roomInput.value.trim();
-    slot.tracker.setCameraKey(`${slot.title}|${camRoom}`);
     const batch = slot.tracker.getPendingBatch(30);
     const sightings = slot.tracker.consumeSightings(15);
     const allItems = batch.concat(sightings);
     if (!allItems.length) return elapsed;
 
     slot.sending = true;
-    postJson({ items: allItems, strict: strictToggle.checked, camera_room: camRoom, camera_name: slot.title })
+    postJson({
+      items: allItems,
+      strict: strictToggle.checked,
+      camera_room: camRoom,
+      camera_name: slot.title,
+      camera_role: camRole,
+    })
       .then((resp) => {
         if (!slot.active) return;
         if (!resp || !resp.ok) {
@@ -367,6 +473,10 @@
           }
           slot.tracker.drawOverlay(slot.canvas, slot.video, slot.mirrorCheck.checked);
           return;
+        }
+        if (resp.room_stats && camRole === "classroom") {
+          slot.lastStats = resp.room_stats;
+          renderSlotBadge(slot);
         }
         const results = resp.results || [];
         slot.tracker.applyResults(results);
@@ -379,8 +489,13 @@
             window.location.href = r.redirect || PROFILE_URL;
             return;
           }
+          if (r.movement && (r.movement.event === "left" || r.movement.event === "returned")) {
+            pushMovementFeed(r.movement);
+          }
           if (r.ok && r.teacher) {
             addFeedItem("info", r.name, `${slot.title} · Ustoz`, "Ustoz");
+          } else if (r.ok && r.sight_only) {
+            // Chiqish/qaytish hodisalarini pushMovementFeed ko'rsatadi
           } else if (r.ok) {
             const lesson = r.lesson_start ? ` · ${r.lesson_start}–${r.lesson_end}` : "";
             const dedupKey = r.student_id
@@ -434,19 +549,16 @@
 
   // Barcha faol kameralarni navbatma-navbat uzluksiz skanerlash
   while (true) {
-    let pauseMs = 60;
     if (document.activeElement !== pinInput) {
       const snapshot = slots.slice();
       for (const slot of snapshot) {
         try {
-          const elapsed = await scanSlot(slot);
-          pauseMs = Math.max(60, Math.min(800, Math.round(elapsed || 0)));
+          await scanSlot(slot);
         } catch (e) {
           console.error(`${slot.title} skaner xatosi:`, e);
         }
-        await sleep(pauseMs);
       }
     }
-    await sleep(pauseMs);
+    await sleep(50);
   }
 })();
