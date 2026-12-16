@@ -16,6 +16,9 @@ input[type=text] { flex:1; min-width:140px; }
 button { padding:10px 14px; border:0; border-radius:10px; background:#2563eb; color:#fff; cursor:pointer; font-size:.9rem; }
 button.gray { background:#475569; }
 button.red { background:#b91c1c; }
+.btn-link { display:inline-block; padding:10px 14px; border-radius:10px; background:#0f766e; color:#fff; text-decoration:none; font-size:.9rem; }
+.btn-link.gray { background:#475569; }
+.btn-link:hover { opacity:.92; }
 .msg { padding:10px 14px; border-radius:10px; margin-bottom:10px; background:#1e3a5f; }
 .msg.success { background:#14532d; }
 .msg.error { background:#7f1d1d; }

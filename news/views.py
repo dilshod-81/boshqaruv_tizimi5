@@ -1,6 +1,9 @@
+import csv
 import io
 import json
 import math
+import re
+import zipfile
 from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
@@ -270,6 +273,34 @@ class DayMixin:
     def get_day(self):
         """?date bo'lsa shu kun, bo'lmasa bugun."""
         return self.get_one_day() or timezone.localdate()
+
+    def get_semesters(self):
+        return Semestr.objects.order_by("-is_active", "-start_date", "name")
+
+    def get_semester_param(self):
+        """?semester=<id>|std:1|std:2 yoki eski ?sem=1|2 ni tekshirib qaytaradi."""
+        if hasattr(self, "_semester_param_cache"):
+            return self._semester_param_cache
+        raw = (self.request.GET.get("semester") or "").strip()
+        if raw.isdigit() and Semestr.objects.filter(pk=int(raw)).exists():
+            self._semester_param_cache = str(int(raw))
+        elif raw in ("std:1", "std:2"):
+            self._semester_param_cache = raw
+        else:
+            legacy = (self.request.GET.get("sem") or "").strip()
+            self._semester_param_cache = f"std:{legacy}" if legacy in ("1", "2") else ""
+        return self._semester_param_cache
+
+    def resolve_semester(self, day):
+        """Tanlangan semestr yoki sanaga mos (start_date, end_date, name) qaytaradi."""
+        param = self.get_semester_param()
+        if param.isdigit():
+            db = Semestr.objects.filter(pk=int(param)).first()
+            if db:
+                return db.start_date, db.end_date, db.name
+        if param in ("std:1", "std:2"):
+            return semester_range(day, int(param.split(":")[1]))
+        return semester_range(day)
 
     def get_lessons(self, day):
         qs = Dars.objects.filter(date=day).select_related("group", "teacher")
@@ -1418,9 +1449,267 @@ class ExcuseToggleView(TeacherOnlyMixin, View):
                     request, f"{student.full_name} uchun sababli belgisi olib tashlandi."
                 )
 
+        if request.POST.get("next") == "student_detail":
+            return redirect(
+                f"{reverse('student_detail', args=[student.pk])}?date={day:%Y-%m-%d}"
+            )
         return redirect(
             f"{reverse('absent_list')}?date={day:%Y-%m-%d}&group={student.group_id}"
         )
+
+
+class StudentDetailView(StaffOrTeacherMixin, DayMixin, TemplateView):
+    """Bitta talabaning to'liq ma'lumotlari hamda kunlik, haftalik va semestrdagi davomati."""
+    template_name = "davomat/student_detail.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        student = get_object_or_404(
+            self.get_students().select_related("group", "group__teacher", "created_by"),
+            pk=self.kwargs["pk"],
+        )
+        day = self.get_day()
+        semester_val = self.get_semester_param()
+        semesters = self.get_semesters()
+
+        weekday_names = dict(DarsJadvali.WEEKDAYS)
+        group = student.group
+
+        # ---- 1. Kunlik ma'lumot (tanlangan sana) ----
+        daily_att = list(
+            Attendance.objects.filter(student=student, date=day)
+            .select_related("lesson")
+            .order_by("checked_at")
+        )
+        daily_excused = Sababli.objects.filter(student=student, date=day).exists()
+        daily_wrong_rooms = list(
+            WrongRoomSighting.objects.filter(student=student, date=day)
+            .select_related("lesson")
+            .order_by("-seen_at")
+        )
+        daily_presence = list(
+            StudentPresence.objects.filter(student=student, date=day)
+            .select_related("lesson")
+            .order_by("-id")
+        )
+        daily_movements = list(
+            StudentMovementEvent.objects.filter(student=student, date=day)
+            .order_by("-occurred_at", "-id")
+        )
+        daily_sightings = list(
+            CameraSighting.objects.filter(student=student, date=day)
+            .order_by("-seen_at")
+        )
+        daily_lessons = list(
+            Dars.objects.filter(group=group, date=day).order_by("start_time")
+        ) if group else []
+        daily_slots = list(
+            DarsJadvali.objects.for_day(day).filter(group=group).order_by("start_time")
+        ) if group else []
+        daily_group_came = (
+            Attendance.objects.filter(date=day, student__group=group).exists()
+            if group else False
+        )
+        daily_held = bool(daily_slots) or daily_group_came or any(l.topic for l in daily_lessons)
+
+        if daily_att:
+            daily_status = "came"
+            daily_status_label = "Keldi"
+        elif daily_excused:
+            daily_status = "excused"
+            daily_status_label = "Sababli"
+        elif daily_wrong_rooms:
+            daily_status = "wrong_room"
+            daily_status_label = "Boshqa xonada aniqlandi"
+        elif daily_held:
+            daily_status = "absent"
+            daily_status_label = "Kelmagan"
+        else:
+            daily_status = "no_lesson"
+            daily_status_label = "Dars bo'lmagan"
+
+        # ---- 2. Haftalik davomat (tanlangan kun kirgan Du-Ya haftasi) ----
+        monday = day - timedelta(days=day.weekday())
+        week_days = [monday + timedelta(days=i) for i in range(7)]
+        week_att = defaultdict(list)
+        for a in (
+            Attendance.objects.filter(student=student, date__in=week_days)
+            .select_related("lesson")
+            .order_by("checked_at")
+        ):
+            week_att[a.date].append(a)
+        week_excused = set(
+            Sababli.objects.filter(student=student, date__in=week_days)
+            .values_list("date", flat=True)
+        )
+        week_topics = defaultdict(list)
+        week_held = set()
+        if group:
+            for d_, topic in Dars.objects.filter(
+                group=group, date__in=week_days
+            ).order_by("start_time").values_list("date", "topic"):
+                if topic:
+                    week_topics[d_].append(topic)
+                    week_held.add(d_)
+            for d_ in (
+                Attendance.objects.filter(date__in=week_days, student__group=group)
+                .values_list("date", flat=True)
+                .distinct()
+            ):
+                week_held.add(d_)
+        week_held |= set(week_att.keys())
+
+        week_rows = []
+        week_came_count = 0
+        week_exc_count = 0
+        week_abs_count = 0
+        for d_ in week_days:
+            atts_d = week_att.get(d_, [])
+            is_held = d_ in week_held
+            if atts_d:
+                st_code = "came"
+                st_label = "Keldi"
+                week_came_count += 1
+            elif d_ in week_excused:
+                st_code = "excused"
+                st_label = "Sababli"
+                week_exc_count += 1
+            elif is_held:
+                st_code = "absent"
+                st_label = "Kelmagan"
+                week_abs_count += 1
+            else:
+                st_code = "no_lesson"
+                st_label = "-"
+            week_rows.append({
+                "date": d_,
+                "weekday": weekday_names.get(d_.weekday(), ""),
+                "status": st_code,
+                "status_label": st_label,
+                "times": [_hhmm(a.checked_at) for a in atts_d],
+                "topics": week_topics.get(d_, []),
+                "is_selected": d_ == day,
+            })
+        week_total_days = len(week_held)
+        week_pct = round(week_came_count * 100 / week_total_days) if week_total_days else 0
+
+        # ---- 3. Semestrdagi davomat ----
+        sem_start, sem_end, sem_name = self.resolve_semester(day)
+        sem_att = defaultdict(list)
+        sem_lessons_attended = 0
+        for a in (
+            Attendance.objects.filter(student=student, date__range=(sem_start, sem_end))
+            .select_related("lesson")
+            .order_by("checked_at")
+        ):
+            sem_att[a.date].append(a)
+            sem_lessons_attended += 1
+        sem_excused = set(
+            Sababli.objects.filter(student=student, date__range=(sem_start, sem_end))
+            .values_list("date", flat=True)
+        )
+        sem_topics = defaultdict(list)
+        sem_held = set()
+        if group:
+            for d_, topic in Dars.objects.filter(
+                group=group, date__range=(sem_start, sem_end)
+            ).order_by("start_time").values_list("date", "topic"):
+                if topic:
+                    sem_topics[d_].append(topic)
+                    sem_held.add(d_)
+            for d_ in (
+                Attendance.objects.filter(date__range=(sem_start, sem_end), student__group=group)
+                .values_list("date", flat=True)
+                .distinct()
+            ):
+                sem_held.add(d_)
+        sem_held |= set(sem_att.keys())
+
+        sem_wrong_by_day = defaultdict(list)
+        for wr in WrongRoomSighting.objects.filter(
+            student=student, date__range=(sem_start, sem_end)
+        ).order_by("seen_at"):
+            sem_wrong_by_day[wr.date].append(wr)
+
+        sem_exits = 0
+        sem_away_sec = 0
+        for p in StudentPresence.objects.filter(
+            student=student, date__range=(sem_start, sem_end)
+        ):
+            sem_exits += p.exit_count or 0
+            sem_away_sec += p.away_seconds_total or 0
+
+        sem_came_days = len(sem_att)
+        sem_exc_days = len({d_ for d_ in sem_excused if d_ not in sem_att and d_ in sem_held})
+        sem_total_days = len(sem_held)
+        sem_abs_days = max(sem_total_days - sem_came_days - sem_exc_days, 0)
+        sem_pct = round(sem_came_days * 100 / sem_total_days) if sem_total_days else 0
+
+        sem_rows = []
+        for d_ in sorted(sem_held | set(sem_excused), reverse=True):
+            atts_d = sem_att.get(d_, [])
+            if atts_d:
+                st_code = "came"
+                st_label = "Keldi"
+            elif d_ in sem_excused:
+                st_code = "excused"
+                st_label = "Sababli"
+            else:
+                st_code = "absent"
+                st_label = "Kelmagan"
+            sem_rows.append({
+                "date": d_,
+                "weekday": weekday_names.get(d_.weekday(), ""),
+                "status": st_code,
+                "status_label": st_label,
+                "times": [_hhmm(a.checked_at) for a in atts_d],
+                "topics": sem_topics.get(d_, []),
+                "wrong_rooms": sem_wrong_by_day.get(d_, []),
+            })
+
+        context.update({
+            "student": student,
+            "day": day,
+            "prev_day": day - timedelta(days=1),
+            "next_day": day + timedelta(days=1),
+            "prev_week_day": day - timedelta(days=7),
+            "next_week_day": day + timedelta(days=7),
+            "today": timezone.localdate(),
+            "semesters": semesters,
+            "semester_val": semester_val,
+            "sem_name": sem_name,
+            "sem_start": sem_start,
+            "sem_end": sem_end,
+            "daily_att": daily_att,
+            "daily_excused": daily_excused,
+            "daily_wrong_rooms": daily_wrong_rooms,
+            "daily_presence": daily_presence,
+            "daily_movements": daily_movements,
+            "daily_sightings": daily_sightings,
+            "daily_lessons": daily_lessons,
+            "daily_slots": daily_slots,
+            "daily_status": daily_status,
+            "daily_status_label": daily_status_label,
+            "week_start": week_days[0],
+            "week_end": week_days[-1],
+            "week_rows": week_rows,
+            "week_total_days": week_total_days,
+            "week_came_count": week_came_count,
+            "week_exc_count": week_exc_count,
+            "week_abs_count": week_abs_count,
+            "week_pct": week_pct,
+            "sem_rows": sem_rows,
+            "sem_total_days": sem_total_days,
+            "sem_came_days": sem_came_days,
+            "sem_exc_days": sem_exc_days,
+            "sem_abs_days": sem_abs_days,
+            "sem_pct": sem_pct,
+            "sem_lessons_attended": sem_lessons_attended,
+            "sem_wrong_room_count": sum(len(v) for v in sem_wrong_by_day.values()),
+            "sem_exits": sem_exits,
+            "sem_away_minutes": round(sem_away_sec / 60) if sem_away_sec else 0,
+        })
+        return context
 
 
 # ---------- bitta kun: o'tganlar / o'tmaganlar / tablo ----------
@@ -1434,8 +1723,12 @@ class PresentListView(StaffOrTeacherMixin, DayMixin, TemplateView):
         context["day"] = day
         context["groups"] = self.get_groups()
         context["group_id"] = self.get_group_id()
-        # guruh tanlansa xulosada faqat shu guruh, tanlanmasa hammasi
-        context["group_rows"] = self.get_group_rows(day, only_selected=True)
+        context["semesters"] = self.get_semesters()
+        context["semester_val"] = self.get_semester_param()
+        group_rows = self.get_group_rows(day, only_selected=True)
+        if not context["group_id"]:
+            group_rows = [r for r in group_rows if r["came"] > 0]
+        context["group_rows"] = group_rows
         context["lessons"] = self.get_lessons(day)
         # guruh tanlanmasa hamma o'quvchilar, tanlansa faqat shu guruh
         students = self.get_group_students()
@@ -1489,7 +1782,12 @@ class AbsentListView(StaffOrTeacherMixin, DayMixin, TemplateView):
         context["day"] = day
         context["groups"] = self.get_groups()
         context["group_id"] = self.get_group_id()
-        context["group_rows"] = self.get_group_rows(day)
+        context["semesters"] = self.get_semesters()
+        context["semester_val"] = self.get_semester_param()
+        group_rows = self.get_group_rows(day, only_selected=True)
+        if not context["group_id"]:
+            group_rows = [r for r in group_rows if r["absent"] > 0 or r["excused"] > 0]
+        context["group_rows"] = group_rows
         context["group_total"] = students.count()
         context["lessons"] = self.get_lessons(day)
         context["excused_ids"] = excused_ids
@@ -1554,6 +1852,8 @@ class BoardView(StaffOrTeacherMixin, DayMixin, TemplateView):
             "is_today": day == timezone.localdate(),
             "groups": self.get_groups(),
             "group_id": self.get_group_id(),
+            "semesters": self.get_semesters(),
+            "semester_val": self.get_semester_param(),
             "group_rows": self.get_group_rows(day),
             "lessons": self.get_lessons(day),
             "came": came,
@@ -1841,11 +2141,16 @@ class PdfBaseView(StaffOrTeacherMixin, DayMixin, View):
 # ---------- kunlik PDF (o'tgan vaqti bilan) ----------
 
 class DailyPdfView(PdfBaseView):
-    """?date=YYYY-MM-DD (bo'lmasa bugun), ?group=<id>.
+    """?date=YYYY-MM-DD (bo'lmasa bugun), ?group=<id>, ?status=present|absent, ?format=pdf|xlsx.
     Har bir o'quvchi: davomatdan o'tgan vaqti, dars vaqti, holati (Keldi / Sababli / Kelmagan)."""
 
     def get(self, request, *args, **kwargs):
         day = self.get_day()
+        status_filter = request.GET.get("status", "").strip().lower()
+        if status_filter not in ("present", "absent"):
+            status_filter = ""
+        fmt = request.GET.get("format", "pdf").strip().lower()
+
         students_qs, group_name = self.scope()
         students = list(
             students_qs.select_related("group", "group__teacher")
@@ -1864,6 +2169,9 @@ class DailyPdfView(PdfBaseView):
             .values_list("student_id", flat=True)
         )
 
+        if status_filter == "absent":
+            return self._export_absent(day, group_name, students, atts, excused, students_qs, show_teachers, fmt)
+
         st = _pdf_styles()
         header = ["T/r", "F.I.SH.", "Guruh"]
         if show_teachers:
@@ -1871,20 +2179,33 @@ class DailyPdfView(PdfBaseView):
         header += ["Dars vaqti", "O'tgan vaqti", "Holati"]
         last_col = len(header) - 1
         rows = [header]
+        xlsx_rows = []
         styles = _base_table_style(st) + [("ALIGN", (last_col - 2, 0), (-1, -1), "CENTER")]
 
         n_came = n_exc = n_abs = 0
-        for n, s in enumerate(students, start=1):
+        row_num = 0
+        for s in students:
+            items = atts.get(s.id)
+            if status_filter == "present" and not items:
+                continue
+            row_num += 1
+            teacher = s.group.teacher.full_name if s.group and s.group.teacher else "-"
             lead = [
-                str(n),
+                str(row_num),
                 Paragraph(escape(s.full_name), st["small"]),
                 Paragraph(escape(s.group.name) if s.group else "-", st["small"]),
             ]
             if show_teachers:
-                teacher = s.group.teacher.full_name if s.group and s.group.teacher else "-"
                 lead.append(Paragraph(escape(teacher), st["small"]))
 
-            items = atts.get(s.id)
+            xlsx_lead = [
+                (row_num, 3, True),
+                (s.full_name, 2, False),
+                (s.group.name if s.group else "-", 3, False),
+            ]
+            if show_teachers:
+                xlsx_lead.append((teacher, 2, False))
+
             if items:
                 n_came += 1
                 for i, a in enumerate(items):
@@ -1893,35 +2214,159 @@ class DailyPdfView(PdfBaseView):
                         lesson_time = f"{lesson.start_time:%H:%M} - {lesson.end_time:%H:%M}"
                     else:
                         lesson_time = "-"
+                    checked = _hhmm(a.checked_at)
                     rows.append((lead if i == 0 else [""] * len(lead)) + [
-                        lesson_time, _hhmm(a.checked_at), "Keldi",
+                        lesson_time, checked, "Keldi",
                     ])
                     styles.append(("BACKGROUND", (last_col, len(rows) - 1), (last_col, len(rows) - 1),
                                    colors.HexColor("#d9f2e0")))
+                    xlsx_rows.append(
+                        (xlsx_lead if i == 0 else [("", 3, False)] * len(xlsx_lead))
+                        + [(lesson_time, 3, False), (checked, 3, False), ("Keldi", 4, False)]
+                    )
             elif s.id in excused:
                 n_exc += 1
                 rows.append(lead + ["-", "-", "Sababli"])
                 styles.append(("BACKGROUND", (last_col, len(rows) - 1), (last_col, len(rows) - 1),
                                colors.HexColor("#fde7b0")))
+                xlsx_rows.append(xlsx_lead + [("-", 3, False), ("-", 3, False), ("Sababli", 6, False)])
             else:
                 n_abs += 1
                 rows.append(lead + ["-", "-", "Kelmagan"])
                 styles.append(("TEXTCOLOR", (last_col, len(rows) - 1), (last_col, len(rows) - 1),
                                colors.HexColor("#b42318")))
+                xlsx_rows.append(xlsx_lead + [("-", 3, False), ("-", 3, False), ("Kelmagan", 5, False)])
+
+        is_present_only = status_filter == "present"
+        file_prefix = "otganlar" if is_present_only else "kunlik_davomat"
+        title = (
+            f"Davomatdan o'tganlar {day:%d.%m.%Y}"
+            if is_present_only else f"Kunlik davomat {day:%d.%m.%Y}"
+        )
+
+        if fmt == "xlsx":
+            xlsx_widths = [6, 36, 20]
+            if show_teachers:
+                xlsx_widths.append(26)
+            xlsx_widths += [16, 14, 14]
+            return _xlsx_response(
+                sheet_name=f"{'Otganlar' if is_present_only else 'Kunlik'} {day:%d.%m}",
+                filename=f"{file_prefix}_{day:%Y-%m-%d}.xlsx",
+                header=header,
+                data_rows=xlsx_rows,
+                col_widths=xlsx_widths,
+            )
 
         widths = [10 * mm, 70 * mm, 36 * mm]
         if show_teachers:
             widths.append(50 * mm)
         widths += [32 * mm, 28 * mm, 28 * mm]
 
+        info = [
+            f"Sana: {day:%d.%m.%Y} &nbsp;|&nbsp; Guruh: {escape(group_name)} "
+            f"&nbsp;|&nbsp; O'quvchilar: {row_num}",
+        ]
+        if not is_present_only:
+            info.append(f"O'tgan: {n_came} &nbsp;|&nbsp; Sababli: {n_exc} &nbsp;|&nbsp; Kelmagan: {n_abs}")
+
         return _pdf_response(
-            title=f"Kunlik davomat {day:%d.%m.%Y}",
-            filename=f"kunlik_davomat_{day:%Y-%m-%d}.pdf",
-            rows=rows, styles=styles, col_widths=widths,
+            title=title,
+            filename=f"{file_prefix}_{day:%Y-%m-%d}.pdf",
+            rows=rows, styles=styles, col_widths=widths, info=info,
+        )
+
+    def _export_absent(self, day, group_name, students, atts, excused, students_qs, show_teachers, fmt):
+        wrong_rooms = {}
+        for w in (
+            WrongRoomSighting.objects.filter(date=day, student__in=students_qs)
+            .exclude(student_id__in=atts.keys())
+            .order_by("seen_at")
+        ):
+            wrong_rooms[w.student_id] = w
+
+        st = _pdf_styles()
+        header = ["T/r", "F.I.SH.", "Guruh"]
+        if show_teachers:
+            header.append("Ustoz")
+        header += ["Holati", "Izoh"]
+        status_col = len(header) - 2
+        rows = [header]
+        xlsx_rows = []
+        styles = _base_table_style(st) + [("ALIGN", (status_col, 0), (status_col, -1), "CENTER")]
+
+        n_exc = n_abs = row_num = 0
+        for s in students:
+            if atts.get(s.id):
+                continue
+            row_num += 1
+            teacher = s.group.teacher.full_name if s.group and s.group.teacher else "-"
+            is_exc = s.id in excused
+            wr = wrong_rooms.get(s.id)
+            if is_exc:
+                n_exc += 1
+                status_text = "Sababli"
+            else:
+                n_abs += 1
+                status_text = "Kelmagan"
+            note = f"{wr.seen_room} xonada aniqlandi ({_hhmm(wr.seen_at)})" if wr else "-"
+
+            row = [
+                str(row_num),
+                Paragraph(escape(s.full_name), st["small"]),
+                Paragraph(escape(s.group.name) if s.group else "-", st["small"]),
+            ]
+            if show_teachers:
+                row.append(Paragraph(escape(teacher), st["small"]))
+            row += [status_text, Paragraph(escape(note), st["small"])]
+            rows.append(row)
+
+            r_idx = len(rows) - 1
+            if is_exc:
+                styles.append(("BACKGROUND", (status_col, r_idx), (status_col, r_idx), colors.HexColor("#fde7b0")))
+            else:
+                styles.append(("TEXTCOLOR", (status_col, r_idx), (status_col, r_idx), colors.HexColor("#b42318")))
+
+            xrow = [
+                (row_num, 3, True),
+                (s.full_name, 2, False),
+                (s.group.name if s.group else "-", 3, False),
+            ]
+            if show_teachers:
+                xrow.append((teacher, 2, False))
+            xrow += [
+                (status_text, 6 if is_exc else 5, False),
+                (note, 2, False),
+            ]
+            xlsx_rows.append(xrow)
+
+        if fmt == "xlsx":
+            xlsx_widths = [6, 36, 20]
+            if show_teachers:
+                xlsx_widths.append(26)
+            xlsx_widths += [16, 34]
+            return _xlsx_response(
+                sheet_name=f"Otmaganlar {day:%d.%m}",
+                filename=f"otmaganlar_{day:%Y-%m-%d}.xlsx",
+                header=header,
+                data_rows=xlsx_rows,
+                col_widths=xlsx_widths,
+            )
+
+        widths = [10 * mm, 70 * mm, 36 * mm]
+        if show_teachers:
+            widths.append(48 * mm)
+        widths += [28 * mm, 58 * mm]
+
+        return _pdf_response(
+            title=f"Davomatdan o'tmaganlar {day:%d.%m.%Y}",
+            filename=f"otmaganlar_{day:%Y-%m-%d}.pdf",
+            rows=rows,
+            styles=styles,
+            col_widths=widths,
             info=[
                 f"Sana: {day:%d.%m.%Y} &nbsp;|&nbsp; Guruh: {escape(group_name)} "
-                f"&nbsp;|&nbsp; O'quvchilar: {len(students)}",
-                f"O'tgan: {n_came} &nbsp;|&nbsp; Sababli: {n_exc} &nbsp;|&nbsp; Kelmagan: {n_abs}",
+                f"&nbsp;|&nbsp; Jami o'tmaganlar: {row_num}",
+                f"Sababli: {n_exc} &nbsp;|&nbsp; Sababsiz kelmagan: {n_abs}",
             ],
         )
 
@@ -2043,15 +2488,11 @@ def semester_range(day, sem=None):
 
 
 class SemesterPdfView(PdfBaseView):
-    """?date=YYYY-MM-DD (shu sana kirgan semestr), ?sem=1|2, ?group=<id>"""
+    """?date=YYYY-MM-DD (shu sana kirgan semestr), ?semester=<id>|std:1|std:2, ?group=<id>"""
 
     def get(self, request, *args, **kwargs):
         day = self.get_day()
-        try:
-            sem = int(request.GET.get("sem", 0))
-        except ValueError:
-            sem = 0
-        start, end, sem_name = semester_range(day, sem)
+        start, end, sem_name = self.resolve_semester(day)
 
         students_qs, group_name = self.scope()
         students = list(
@@ -2127,5 +2568,329 @@ class SemesterPdfView(PdfBaseView):
                 '<font color="#12805c">Yashil</font> - 80% va undan yuqori &nbsp;|&nbsp; '
                 '<font color="#8a7a00">Sariq</font> - 60-79% &nbsp;|&nbsp; '
                 '<font color="#b45309">Shaftoli</font> - 60% dan past',
+            ],
+        )
+
+
+def _safe_filename_part(name, default="guruh"):
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", (name or "").strip()).strip("_")
+    return (slug[:40] or default).lower()
+
+
+def _csv_cell(value):
+    text = str(value if value is not None else "")
+    if text and text[0] in ("=", "+", "@", "\t", "\r"):
+        return "'" + text
+    return text
+
+
+_XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _xml_text(value):
+    return escape(_XML_CTRL_RE.sub("", str(value if value is not None else "")))
+
+
+def _col_letter(idx):
+    out = ""
+    n = idx + 1
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        out = chr(65 + rem) + out
+    return out
+
+
+def _xlsx_response(sheet_name, filename, header, data_rows, col_widths):
+    """Tashqi kutubxonasiz to'liq formatlangan .xlsx jadval qaytaradi."""
+    clean_sheet = re.sub(r"[\[\]:*?/\\]", "_", sheet_name or "Royxat").strip()[:31] or "Royxat"
+
+    cols_xml = "".join(
+        f'<col min="{i + 1}" max="{i + 1}" width="{w}" customWidth="1"/>'
+        for i, w in enumerate(col_widths)
+    )
+
+    rows_xml = []
+    # Sarlavha qatori
+    hdr_cells = []
+    for c_idx, title in enumerate(header):
+        ref = f"{_col_letter(c_idx)}1"
+        hdr_cells.append(f'<c r="{ref}" t="inlineStr" s="1"><is><t>{_xml_text(title)}</t></is></c>')
+    rows_xml.append(f'<row r="1" ht="22" customHeight="1">{"".join(hdr_cells)}</row>')
+
+    # Ma'lumot qatorlari: har bir katak (value, style_id, is_num)
+    for r_idx, row in enumerate(data_rows, start=2):
+        cells = []
+        for c_idx, cell in enumerate(row):
+            val, style_id, is_num = cell
+            ref = f"{_col_letter(c_idx)}{r_idx}"
+            if is_num:
+                cells.append(f'<c r="{ref}" s="{style_id}"><v>{val}</v></c>')
+            else:
+                cells.append(
+                    f'<c r="{ref}" t="inlineStr" s="{style_id}"><is><t>{_xml_text(val)}</t></is></c>'
+                )
+        rows_xml.append(f'<row r="{r_idx}" ht="19" customHeight="1">{"".join(cells)}</row>')
+
+    last_ref = f"{_col_letter(len(header) - 1)}{max(1, len(data_rows) + 1)}"
+    sheet_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f'<dimension ref="A1:{last_ref}"/>'
+        '<sheetViews><sheetView tabSelected="1" workbookViewId="0">'
+        '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+        '</sheetView></sheetViews>'
+        f'<cols>{cols_xml}</cols>'
+        f'<sheetData>{"".join(rows_xml)}</sheetData>'
+        '</worksheet>'
+    )
+
+    styles_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<fonts count="5">'
+        '<font><sz val="11"/><name val="Calibri"/></font>'
+        '<font><b/><sz val="11"/><name val="Calibri"/></font>'
+        '<font><b/><sz val="11"/><color rgb="FF14532D"/><name val="Calibri"/></font>'
+        '<font><b/><sz val="11"/><color rgb="FFB42318"/><name val="Calibri"/></font>'
+        '<font><b/><sz val="11"/><color rgb="FF8A5200"/><name val="Calibri"/></font>'
+        '</fonts>'
+        '<fills count="6">'
+        '<fill><patternFill patternType="none"/></fill>'
+        '<fill><patternFill patternType="gray125"/></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFE8EEF7"/></patternFill></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFD9F2E0"/></patternFill></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFFDE2E2"/></patternFill></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFFDE7B0"/></patternFill></fill>'
+        '</fills>'
+        '<borders count="2">'
+        '<border><left/><right/><top/><bottom/><diagonal/></border>'
+        '<border>'
+        '<left style="thin"><color rgb="FF999999"/></left>'
+        '<right style="thin"><color rgb="FF999999"/></right>'
+        '<top style="thin"><color rgb="FF999999"/></top>'
+        '<bottom style="thin"><color rgb="FF999999"/></bottom>'
+        '<diagonal/>'
+        '</border>'
+        '</borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="7">'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+        '<xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+        '<xf numFmtId="0" fontId="3" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+        '<xf numFmtId="0" fontId="4" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+        '</cellXfs>'
+        '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
+        '</styleSheet>'
+    )
+
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        '</Types>'
+    )
+
+    root_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+        '</Relationships>'
+    )
+
+    wb_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+        '</Relationships>'
+    )
+
+    workbook_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        f'<sheets><sheet name="{_xml_text(clean_sheet)}" sheetId="1" r:id="rId1"/></sheets>'
+        '</workbook>'
+    )
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types)
+        zf.writestr("_rels/.rels", root_rels)
+        zf.writestr("xl/_rels/workbook.xml.rels", wb_rels)
+        zf.writestr("xl/workbook.xml", workbook_xml)
+        zf.writestr("xl/styles.xml", styles_xml)
+        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+
+    response = HttpResponse(
+        buf.getvalue(),
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return response
+
+
+class GroupRosterExportView(PdfBaseView):
+    """Guruh ro'yxati, PIN kodlari va yuz kiritilganlik holatini PDF, Excel (.xlsx) yoki CSV da yuklab olish.
+    ?group=<id> (ixtiyoriy, bo'lmasa barcha ruxsat etilgan guruhlar), ?format=pdf|xlsx|csv"""
+
+    def get(self, request, *args, **kwargs):
+        raw_gid = request.GET.get("group", "").strip()
+        if raw_gid and self.get_group_id() is None:
+            raise Http404
+
+        students_qs, group_name = self.scope()
+        students = list(
+            students_qs.select_related("group", "group__teacher")
+            .order_by("group__name", "full_name")
+        )
+        show_teachers = not is_teacher(request.user)
+        fmt = request.GET.get("format", "pdf").strip().lower()
+        file_base = f"guruh_royxati_{_safe_filename_part(group_name, 'barcha')}"
+
+        if fmt == "xlsx":
+            header = ["T/r", "F.I.SH.", "Guruh"]
+            if show_teachers:
+                header.append("Ustoz")
+            header += ["PIN", "Yuz holati", "Yangilangan"]
+
+            max_name = max([len(s.full_name or "") for s in students] + [12])
+            max_group = max([len(s.group.name if s.group else "-") for s in students] + [10])
+            widths = [6, min(46, max_name + 4), min(28, max_group + 4)]
+            if show_teachers:
+                max_teacher = max(
+                    [len(s.group.teacher.full_name if s.group and s.group.teacher else "-") for s in students] + [12]
+                )
+                widths.append(min(32, max_teacher + 4))
+            widths += [12, 16, 20]
+
+            data_rows = []
+            for n, s in enumerate(students, start=1):
+                has_face = bool(s.face)
+                updated = (
+                    timezone.localtime(s.face_updated_at).strftime("%d.%m.%Y %H:%M")
+                    if has_face and s.face_updated_at else "-"
+                )
+                row = [
+                    (n, 3, True),
+                    (s.full_name, 2, False),
+                    (s.group.name if s.group else "-", 3, False),
+                ]
+                if show_teachers:
+                    teacher = s.group.teacher.full_name if s.group and s.group.teacher else "-"
+                    row.append((teacher, 2, False))
+                row += [
+                    (s.pin, 3, False),
+                    ("Kiritilgan" if has_face else "Kiritilmagan", 4 if has_face else 5, False),
+                    (updated, 3, False),
+                ]
+                data_rows.append(row)
+
+            return _xlsx_response(
+                sheet_name=group_name,
+                filename=f"{file_base}.xlsx",
+                header=header,
+                data_rows=data_rows,
+                col_widths=widths,
+            )
+
+        if fmt == "csv":
+            buf = io.StringIO()
+            buf.write("\ufeff")  # Excel uchun UTF-8 BOM
+            writer = csv.writer(buf, delimiter=";")
+            header = ["T/r", "F.I.SH.", "Guruh"]
+            if show_teachers:
+                header.append("Ustoz")
+            header += ["PIN", "Yuz holati", "Yangilangan"]
+            writer.writerow(header)
+
+            for n, s in enumerate(students, start=1):
+                has_face = bool(s.face)
+                updated = (
+                    timezone.localtime(s.face_updated_at).strftime("%d.%m.%Y %H:%M")
+                    if has_face and s.face_updated_at else "-"
+                )
+                row = [
+                    n,
+                    _csv_cell(s.full_name),
+                    _csv_cell(s.group.name if s.group else "-"),
+                ]
+                if show_teachers:
+                    teacher = s.group.teacher.full_name if s.group and s.group.teacher else "-"
+                    row.append(_csv_cell(teacher))
+                row += [
+                    _csv_cell(s.pin),
+                    "Kiritilgan" if has_face else "Kiritilmagan",
+                    updated,
+                ]
+                writer.writerow(row)
+
+            response = HttpResponse(buf.getvalue(), content_type="text/csv; charset=utf-8")
+            response["Content-Disposition"] = f'attachment; filename="{file_base}.csv"'
+            return response
+
+        st = _pdf_styles()
+        header = ["T/r", "F.I.SH.", "Guruh"]
+        if show_teachers:
+            header.append("Ustoz")
+        header += ["PIN", "Yuz holati", "Yangilangan"]
+        face_col = len(header) - 2
+        rows = [header]
+        styles = _base_table_style(st) + [("ALIGN", (face_col - 1, 0), (-1, -1), "CENTER")]
+
+        n_enrolled = 0
+        n_missing = 0
+        for n, s in enumerate(students, start=1):
+            has_face = bool(s.face)
+            if has_face:
+                n_enrolled += 1
+            else:
+                n_missing += 1
+            updated = (
+                timezone.localtime(s.face_updated_at).strftime("%d.%m.%Y %H:%M")
+                if has_face and s.face_updated_at else "-"
+            )
+            row = [
+                str(n),
+                Paragraph(escape(s.full_name), st["small"]),
+                Paragraph(escape(s.group.name) if s.group else "-", st["small"]),
+            ]
+            if show_teachers:
+                teacher = s.group.teacher.full_name if s.group and s.group.teacher else "-"
+                row.append(Paragraph(escape(teacher), st["small"]))
+            row += [
+                s.pin,
+                "Kiritilgan" if has_face else "Kiritilmagan",
+                updated,
+            ]
+            rows.append(row)
+            r_idx = len(rows) - 1
+            if has_face:
+                styles.append(("BACKGROUND", (face_col, r_idx), (face_col, r_idx), colors.HexColor("#d9f2e0")))
+            else:
+                styles.append(("BACKGROUND", (face_col, r_idx), (face_col, r_idx), colors.HexColor("#fde2e2")))
+                styles.append(("TEXTCOLOR", (face_col, r_idx), (face_col, r_idx), colors.HexColor("#b42318")))
+
+        widths = [10 * mm, 76 * mm, 38 * mm]
+        if show_teachers:
+            widths.append(48 * mm)
+        widths += [24 * mm, 32 * mm, 34 * mm]
+
+        return _pdf_response(
+            title=f"Guruh ro'yxati: {group_name}",
+            filename=f"{file_base}.pdf",
+            rows=rows,
+            styles=styles,
+            col_widths=widths,
+            info=[
+                f"Guruh: {escape(group_name)} &nbsp;|&nbsp; Jami o'quvchilar: {len(students)}",
+                f"Yuzi kiritilgan: {n_enrolled} &nbsp;|&nbsp; Yuzi kiritilmagan: {n_missing}",
             ],
         )

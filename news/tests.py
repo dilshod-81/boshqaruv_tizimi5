@@ -1056,3 +1056,237 @@ class VideoCheckinTests(TestCase):
         self.assertEqual(created.valid_from, day)
         self.assertEqual(created.valid_until, day + timedelta(days=10))
         self.assertNotEqual(old_slot.pk, new_slot.pk)
+
+    def test_group_roster_export_xlsx_csv_and_pdf(self):
+        import io
+        import zipfile
+
+        no_face = Student.objects.create(full_name="Yuzsiz Talaba", group=self.g1, face=None)
+        export_url = reverse("group_export")
+
+        # Login qilmasdan kirish taqiqlanadi
+        self.assertEqual(self.client.get(export_url).status_code, 302)
+
+        # Ustoz o'z guruhini haqiqiy Excel (.xlsx) jadval ko'rinishida yuklab oladi
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        r_xlsx = self.client.get(f"{export_url}?group={self.g1.pk}&format=xlsx")
+        self.assertEqual(r_xlsx.status_code, 200)
+        self.assertIn("spreadsheetml.sheet", r_xlsx["Content-Type"])
+        with zipfile.ZipFile(io.BytesIO(r_xlsx.content)) as zf:
+            sheet_xml = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        self.assertIn(self.s1.full_name, sheet_xml)
+        self.assertIn(self.s1.pin, sheet_xml)
+        self.assertIn("Kiritilgan", sheet_xml)
+        self.assertIn(no_face.full_name, sheet_xml)
+        self.assertIn("Kiritilmagan", sheet_xml)
+        self.assertNotIn(self.s3.full_name, sheet_xml)
+
+        # Ustoz o'z guruhini CSV ko'rinishida yuklab oladi (nuqta-vergul ajratuvchi bilan)
+        r_csv = self.client.get(f"{export_url}?group={self.g1.pk}&format=csv")
+        self.assertEqual(r_csv.status_code, 200)
+        self.assertIn("text/csv", r_csv["Content-Type"])
+        body = r_csv.content.decode("utf-8-sig")
+        self.assertIn("T/r;F.I.SH.;Guruh;PIN;Yuz holati;Yangilangan", body)
+        self.assertIn(f"{self.s1.full_name};{self.g1.name};{self.s1.pin};Kiritilgan", body)
+        self.assertIn(f"{no_face.full_name};{self.g1.name};{no_face.pin};Kiritilmagan", body)
+        self.assertNotIn(self.s3.full_name, body)
+
+        # Ustoz o'z guruhini PDF ko'rinishida yuklab oladi
+        r_pdf = self.client.get(f"{export_url}?group={self.g1.pk}&format=pdf")
+        self.assertEqual(r_pdf.status_code, 200)
+        self.assertEqual(r_pdf["Content-Type"], "application/pdf")
+        self.assertTrue(r_pdf.content.startswith(b"%PDF"))
+
+        # Boshqa ustoz guruhini so'rash 404 qaytaradi
+        self.assertEqual(self.client.get(f"{export_url}?group={self.g2.pk}&format=xlsx").status_code, 404)
+
+        # Guruhlar sahifasida yuklab olish tugmalari chiqadi
+        r_groups = self.client.get(reverse("groups"))
+        self.assertContains(r_groups, f"{export_url}?group={self.g1.pk}&amp;format=pdf")
+        self.assertContains(r_groups, f"{export_url}?group={self.g1.pk}&amp;format=xlsx")
+
+        # Staff barcha guruhlarni ustoz ustuni bilan yuklab oladi
+        User.objects.create_user("staff_export", password="Kuchli-Parol-2026", is_staff=True)
+        self.client.login(username="staff_export", password="Kuchli-Parol-2026")
+        r_all = self.client.get(f"{export_url}?format=csv")
+        self.assertEqual(r_all.status_code, 200)
+        all_body = r_all.content.decode("utf-8-sig")
+        self.assertIn("T/r;F.I.SH.;Guruh;Ustoz;PIN;Yuz holati;Yangilangan", all_body)
+        self.assertIn(self.s1.full_name, all_body)
+        self.assertIn(self.s3.full_name, all_body)
+
+    def test_student_detail_daily_weekly_semester_and_scoping(self):
+        from .models import Dars
+
+        today = timezone.localdate()
+        monday = today - timedelta(days=today.weekday())
+        sem = Semestr.objects.create(
+            name="2026-2027",
+            start_date=today - timedelta(days=20),
+            end_date=today + timedelta(days=20),
+            is_active=True,
+        )
+        # Bugun kelgan, haftada yana bir kunda sababsiz qolgan (dars o'tgan)
+        lesson_today = Dars.objects.create(
+            group=self.g1, date=today, teacher=self.t1,
+            start_time=time(9, 0), end_time=time(10, 20), topic="Python",
+        )
+        Attendance.objects.create(student=self.s1, date=today, lesson=lesson_today)
+
+        other_day = monday if monday != today else monday + timedelta(days=1)
+        lesson_other = Dars.objects.create(
+            group=self.g1, date=other_day, teacher=self.t1,
+            start_time=time(9, 0), end_time=time(10, 20), topic="SQL",
+        )
+        Attendance.objects.create(student=self.s2, date=other_day, lesson=lesson_other)
+
+        url = reverse("student_detail", args=[self.s1.pk])
+        # Login kerak
+        self.assertEqual(self.client.get(url).status_code, 302)
+
+        # Ustoz o'z talabasining kunlik, haftalik va semestr ma'lumotlarini ko'radi
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        r = self.client.get(f"{url}?date={today:%Y-%m-%d}")
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, self.s1.full_name)
+        self.assertContains(r, self.s1.pin)
+        self.assertContains(r, "Kiritilgan")
+        self.assertContains(r, "Python")
+        self.assertContains(r, "2026-2027")
+        self.assertEqual(r.context["daily_status"], "came")
+        self.assertEqual(r.context["week_total_days"], 2)
+        self.assertEqual(r.context["week_came_count"], 1)
+        self.assertEqual(r.context["week_abs_count"], 1)
+        self.assertEqual(r.context["week_pct"], 50)
+        self.assertEqual(r.context["sem_total_days"], 2)
+        self.assertEqual(r.context["sem_came_days"], 1)
+        self.assertEqual(r.context["sem_abs_days"], 1)
+        self.assertEqual(r.context["sem_pct"], 50)
+
+        # Boshqa ustoz talabasiga kirish 404 beradi
+        r_other = self.client.get(reverse("student_detail", args=[self.s3.pk]))
+        self.assertEqual(r_other.status_code, 404)
+
+        # Guruhlar, O'tganlar va O'tmaganlar sahifalarida talaba havolasi chiqadi
+        self.assertContains(self.client.get(reverse("groups")), url)
+        self.assertContains(
+            self.client.get(f"{reverse('present_list')}?date={today:%Y-%m-%d}&group={self.g1.pk}"),
+            url,
+        )
+        self.assertContains(
+            self.client.get(f"{reverse('absent_list')}?date={other_day:%Y-%m-%d}&group={self.g1.pk}"),
+            url,
+        )
+
+    def test_semester_selector_in_daybar_pdf_and_student_detail(self):
+        today = timezone.localdate()
+        sem1 = Semestr.objects.create(
+            name="1-semestr",
+            start_date=today - timedelta(days=60),
+            end_date=today - timedelta(days=10),
+            is_active=True,
+        )
+        sem7 = Semestr.objects.create(
+            name="7-semestr",
+            start_date=today - timedelta(days=5),
+            end_date=today + timedelta(days=15),
+            is_active=True,
+        )
+
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        r_pres = self.client.get(f"{reverse('present_list')}?date={today:%Y-%m-%d}&group={self.g1.pk}&semester={sem1.pk}")
+        self.assertEqual(r_pres.status_code, 200)
+        self.assertContains(r_pres, 'name="semester"')
+        self.assertContains(r_pres, sem1.name)
+        self.assertContains(r_pres, sem7.name)
+        self.assertContains(r_pres, f"semester={sem1.pk}")
+
+        # Semestr PDF tanlangan semestrni (sem1) ishlatadi
+        r_pdf = self.client.get(f"{reverse('semester_pdf')}?date={today:%Y-%m-%d}&group={self.g1.pk}&semester={sem1.pk}")
+        self.assertEqual(r_pdf.status_code, 200)
+        self.assertEqual(r_pdf["Content-Type"], "application/pdf")
+        self.assertIn(f"semestr_davomat_{sem1.start_date:%Y-%m-%d}_{sem1.end_date:%Y-%m-%d}.pdf", r_pdf["Content-Disposition"])
+
+        # Talaba profilida ham tanlangan semestr ochiladi
+        r_det = self.client.get(f"{reverse('student_detail', args=[self.s1.pk])}?date={today:%Y-%m-%d}&semester={sem1.pk}")
+        self.assertEqual(r_det.status_code, 200)
+        self.assertEqual(r_det.context["sem_name"], "1-semestr")
+        self.assertEqual(r_det.context["sem_start"], sem1.start_date)
+        self.assertEqual(r_det.context["sem_end"], sem1.end_date)
+
+    def test_daily_present_and_absent_filtered_pdf_and_xlsx(self):
+        import io
+        import zipfile
+        from .models import Sababli
+
+        today = timezone.localdate()
+        excused_s = Student.objects.create(full_name="Sababli Talaba", group=self.g1)
+        Attendance.objects.create(student=self.s1, date=today)
+        Sababli.objects.create(student=excused_s, date=today)
+        WrongRoomSighting.objects.create(
+            student=self.s2, date=today, expected_room="G-5", seen_room="G-8"
+        )
+
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        daily_url = reverse("daily_pdf")
+
+        # Faqat o'tganlar (PDF va XLSX)
+        r_pres_pdf = self.client.get(f"{daily_url}?date={today:%Y-%m-%d}&group={self.g1.pk}&status=present")
+        self.assertEqual(r_pres_pdf.status_code, 200)
+        self.assertEqual(r_pres_pdf["Content-Type"], "application/pdf")
+        self.assertIn(f"otganlar_{today:%Y-%m-%d}.pdf", r_pres_pdf["Content-Disposition"])
+
+        r_pres_xlsx = self.client.get(
+            f"{daily_url}?date={today:%Y-%m-%d}&group={self.g1.pk}&status=present&format=xlsx"
+        )
+        self.assertEqual(r_pres_xlsx.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(r_pres_xlsx.content)) as zf:
+            pres_xml = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        self.assertIn(self.s1.full_name, pres_xml)
+        self.assertNotIn(self.s2.full_name, pres_xml)
+        self.assertNotIn(excused_s.full_name, pres_xml)
+
+        # Faqat o'tmaganlar (PDF va XLSX)
+        r_abs_pdf = self.client.get(f"{daily_url}?date={today:%Y-%m-%d}&group={self.g1.pk}&status=absent")
+        self.assertEqual(r_abs_pdf.status_code, 200)
+        self.assertEqual(r_abs_pdf["Content-Type"], "application/pdf")
+        self.assertIn(f"otmaganlar_{today:%Y-%m-%d}.pdf", r_abs_pdf["Content-Disposition"])
+
+        r_abs_xlsx = self.client.get(
+            f"{daily_url}?date={today:%Y-%m-%d}&group={self.g1.pk}&status=absent&format=xlsx"
+        )
+        self.assertEqual(r_abs_xlsx.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(r_abs_xlsx.content)) as zf:
+            abs_xml = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        self.assertNotIn(self.s1.full_name, abs_xml)
+        self.assertIn(self.s2.full_name, abs_xml)
+        self.assertIn("G-8 xonada aniqlandi", abs_xml)
+        self.assertIn(excused_s.full_name, abs_xml)
+        self.assertIn("Sababli", abs_xml)
+
+        # Sahifalarda tugmalar bor
+        r_p_page = self.client.get(f"{reverse('present_list')}?date={today:%Y-%m-%d}&group={self.g1.pk}")
+        self.assertContains(r_p_page, "status=present")
+        r_a_page = self.client.get(f"{reverse('absent_list')}?date={today:%Y-%m-%d}&group={self.g1.pk}")
+        self.assertContains(r_a_page, "status=absent")
+
+        # Guruh tanlanmaganda ham O'tganlar sahifasida faqat o'tganlar (va o'tgani bor guruh) ko'rinadi
+        g_empty = Guruh.objects.create(name="Bo'sh-Kelgan-Yoq", teacher=self.t1)
+        Student.objects.create(full_name="Kelmagan Guruh Talabasi", group=g_empty)
+        r_p_all = self.client.get(f"{reverse('present_list')}?date={today:%Y-%m-%d}")
+        p_group_names = [r["group"].name for r in r_p_all.context["group_rows"]]
+        self.assertIn(self.g1.name, p_group_names)
+        self.assertNotIn(g_empty.name, p_group_names)
+        self.assertContains(r_p_all, self.s1.full_name)
+        self.assertNotContains(r_p_all, self.s2.full_name)
+
+        # Guruh tanlanmaganda ham O'tmaganlar sahifasida faqat o'tmaganlar (va o'tmagani bor guruh) ko'rinadi
+        g_full = Guruh.objects.create(name="Hamma-Kelgan-Guruh", teacher=self.t1)
+        s_full = Student.objects.create(full_name="To'liq Kelgan Talaba", group=g_full)
+        Attendance.objects.create(student=s_full, date=today)
+        r_a_all = self.client.get(f"{reverse('absent_list')}?date={today:%Y-%m-%d}")
+        a_group_names = [r["group"].name for r in r_a_all.context["group_rows"]]
+        self.assertIn(self.g1.name, a_group_names)
+        self.assertNotIn(g_full.name, a_group_names)
+        self.assertContains(r_a_all, self.s2.full_name)
+        self.assertNotContains(r_a_all, s_full.full_name)

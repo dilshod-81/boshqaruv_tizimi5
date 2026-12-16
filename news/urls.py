@@ -29,11 +29,13 @@ urlpatterns = [
 
     # guruhlar va o'quvchilarni boshqarish
     path("groups/", views.GroupsView.as_view(), name="groups"),
+    path("groups/export/", views.GroupRosterExportView.as_view(), name="group_export"),
     path("groups/create/", views.GroupCreateView.as_view(), name="group_create"),
     path("groups/<int:pk>/rename/", views.GroupRenameView.as_view(), name="group_rename"),
     path("groups/<int:pk>/delete/", views.GroupDeleteView.as_view(), name="group_delete"),
     path("students/add/", views.StudentCreateView.as_view(), name="student_add"),
     path("students/assign/", views.StudentAssignView.as_view(), name="student_assign"),
+    path("students/<int:pk>/", views.StudentDetailView.as_view(), name="student_detail"),
     path("students/<int:pk>/edit/", views.StudentUpdateView.as_view(), name="student_edit"),
     path("students/<int:pk>/delete/", views.StudentDeleteView.as_view(), name="student_delete"),
     path("students/<int:pk>/excuse/", views.ExcuseToggleView.as_view(), name="excuse_toggle"),

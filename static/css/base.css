@@ -102,3 +102,14 @@ footer.site { text-align: center; color: var(--muted); font-size: .9rem; padding
 .v-cam-head label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; flex-shrink: 0; cursor: pointer; }
 .v-cam-head input[type=checkbox] { padding: 0; margin: 0; width: auto; }
 .v-cam-head .btn-sm { padding: 4px 10px; font-size: .85rem; flex-shrink: 0; line-height: 1.2; }
+.row-between { justify-content: space-between; }
+.row-top { gap: 18px; align-items: flex-start; }
+.row-baseline { justify-content: space-between; align-items: baseline; }
+.grow-220 { flex: 1; min-width: 220px; }
+.m-0 { margin: 0; }
+.mb-6 { margin: 0 0 6px; }
+.mb-12 { margin-bottom: 12px; }
+.mt-8 { margin-top: 8px; }
+.mt-10 { margin-top: 10px; }
+.stud-link { color: inherit; font-weight: 600; text-decoration: none; }
+.stud-link:hover { color: var(--accent); text-decoration: underline; }

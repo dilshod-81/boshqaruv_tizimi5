@@ -158,6 +158,8 @@
     {% if one_day %}<a class="btn" href="{% url 'daily_pdf' %}?date={{ one_day|date:'Y-m-d' }}&amp;group={{ group_id|default_if_none:'' }}">PDF: shu kun</a>{% endif %}
     <a class="btn" href="{% url 'weekly_pdf' %}?group={{ group_id|default_if_none:'' }}">PDF: shu hafta</a>
     <a class="btn" href="{% url 'weekly_pdf' %}?group={{ group_id|default_if_none:'' }}&amp;week=prev">PDF: o'tgan hafta</a>
+    <a class="btn" href="{% url 'group_export' %}?group={{ group_id|default_if_none:'' }}&amp;format=pdf">Guruh ro'yxati (PDF)</a>
+    <a class="btn" href="{% url 'group_export' %}?group={{ group_id|default_if_none:'' }}&amp;format=xlsx">Guruh ro'yxati (Excel)</a>
   </div>
 </div>
 

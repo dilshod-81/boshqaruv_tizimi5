@@ -5,7 +5,12 @@
 <h1>Davomatdan o'tganlar — {{ day|date:"d.m.Y" }}</h1>
 {% include "davomat/_daybar.html" %}
 
-{# ---- guruhlar xulosasi (guruh nomi bosiladigan havola) ---- #}
+<div class="row mb-12">
+  <a class="btn" href="{% url 'daily_pdf' %}?date={{ day|date:'Y-m-d' }}&amp;group={{ group_id|default_if_none:'' }}&amp;status=present">Faqat o'tganlar (PDF)</a>
+  <a class="btn" href="{% url 'daily_pdf' %}?date={{ day|date:'Y-m-d' }}&amp;group={{ group_id|default_if_none:'' }}&amp;status=present&amp;format=xlsx">Faqat o'tganlar (Excel)</a>
+</div>
+
+{# ---- guruhlar xulosasi (faqat o'tganlar bo'yicha) ---- #}
 {% if group_rows %}
 <div class="panel tablewrap">
 <table>
@@ -15,35 +20,31 @@
   <th>Dars mavzusi</th>
   <th>Jami</th>
   <th>O'tgan</th>
-  <th>O'tmagan</th>
   <th>Sababli</th>
-  <th>Dars</th>
 </tr>
 {% for r in group_rows %}
 <tr>
   <td>
-    <a href="?date={{ day|date:'Y-m-d' }}&group={{ r.group.id }}">{{ r.group.name }}</a>
+    <a href="?date={{ day|date:'Y-m-d' }}&group={{ r.group.id }}{% if semester_val %}&semester={{ semester_val }}{% endif %}">{{ r.group.name }}</a>
   </td>
   {% if show_teachers %}<td>{{ r.teacher.full_name|default:"-" }}</td>{% endif %}
   <td>{% for t in r.topics %}{{ t }}{% if not forloop.last %}, {% endif %}{% empty %}-{% endfor %}</td>
   <td>{{ r.total }}</td>
-  <td>{{ r.came }}</td>
-  <td>{{ r.absent }}</td>
+  <td><span class="ok">{{ r.came }}</span></td>
   <td>{{ r.excused }}</td>
-  <td>{% if r.held %}<span class="ok">O'tgan</span>{% else %}<span class="muted">O'tmagan</span>{% endif %}</td>
 </tr>
 {% endfor %}
 </table>
 </div>
 {% endif %}
 
-{# ---- kimlar o'tdi: faqat guruh tanlanganda ---- #}
 {% if group_id %}
-
 <p>
-  <a href="?date={{ day|date:'Y-m-d' }}">← Barcha guruhlar</a>
+  <a href="?date={{ day|date:'Y-m-d' }}{% if semester_val %}&semester={{ semester_val }}{% endif %}">← Barcha guruhlar</a>
 </p>
+{% endif %}
 
+{# ---- o'tganlar ro'yxati ---- #}
 {% if came %}
 <h2>O'tganlar ({{ came|length }})</h2>
 <div class="panel tablewrap">
@@ -58,7 +59,7 @@
 </tr>
 {% for a in came %}
 <tr>
-  <td>{{ a.student.full_name }}</td>
+  <td><a class="stud-link" href="{% url 'student_detail' a.student.pk %}?date={{ day|date:'Y-m-d' }}{% if semester_val %}&semester={{ semester_val }}{% endif %}">{{ a.student.full_name }}</a></td>
   <td>{{ a.student.group.name|default:"-" }}</td>
   {% if show_teachers %}<td>{{ a.student.group.teacher.full_name|default:"-" }}</td>{% endif %}
   <td>{{ a.student.created_by.full_name|default:"-" }}</td>
@@ -69,7 +70,7 @@
 </table>
 </div>
 {% else %}
-<p class="muted">Bu guruhda bu kuni hech kim davomatdan o'tmagan.</p>
+<p class="muted">{% if group_id %}Bu guruhda bu kuni hech kim davomatdan o'tmagan.{% else %}Bu kuni birorta talaba davomatdan o'tmagan.{% endif %}</p>
 {% endif %}
 
 {% if excused %}
@@ -85,7 +86,7 @@
 </tr>
 {% for e in excused %}
 <tr class="row-excused">
-  <td>{{ e.student.full_name }}</td>
+  <td><a class="stud-link" href="{% url 'student_detail' e.student.pk %}?date={{ day|date:'Y-m-d' }}{% if semester_val %}&semester={{ semester_val }}{% endif %}">{{ e.student.full_name }}</a></td>
   <td>{{ e.student.group.name|default:"-" }}</td>
   {% if show_teachers %}<td>{{ e.student.group.teacher.full_name|default:"-" }}</td>{% endif %}
   <td><strong class="txt-excused">Sababli</strong></td>
@@ -102,9 +103,5 @@
 {% endfor %}
 </table>
 </div>
-{% endif %}
-
-{% else %}
-<p class="muted">O'tganlar ro'yxatini ko'rish uchun yuqoridagi jadvaldan guruhni tanlang.</p>
 {% endif %}
 {% endblock %}

@@ -59,7 +59,7 @@
     </tr>
     {% for w in wrong_room_list %}
     <tr class="row-excused">
-      <td>{{ w.student.full_name }}</td>
+      <td><a class="stud-link" href="{% url 'student_detail' w.student.pk %}?date={{ day|date:'Y-m-d' }}">{{ w.student.full_name }}</a></td>
       <td>{{ w.student.group.name|default:"-" }}</td>
       <td>{{ w.expected_room|default:"-" }}</td>
       <td><strong class="txt-excused">{{ w.seen_room }}</strong></td>
@@ -85,7 +85,7 @@
     </tr>
     {% for m in movement_list %}
     <tr {% if m.event == "left" %}class="row-excused"{% endif %}>
-      <td>{{ m.student.full_name }}</td>
+      <td><a class="stud-link" href="{% url 'student_detail' m.student.pk %}?date={{ day|date:'Y-m-d' }}">{{ m.student.full_name }}</a></td>
       <td>{{ m.student.group.name|default:"-" }}</td>
       <td>{{ m.room|default:"-" }}</td>
       <td>

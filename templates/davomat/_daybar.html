@@ -1,6 +1,6 @@
-{# kun va guruh tanlash paneli: present / absent / board sahifalarida ishlatiladi #}
+{# kun, guruh va semestr tanlash paneli: present / absent / board sahifalarida ishlatiladi #}
 {% with d=day|date:'Y-m-d' %}
-{% querystring date=d group=group_id as qs %}
+{% querystring date=d group=group_id semester=semester_val as qs %}
 <form method="get" class="daybar-form">
   <label for="d-date">Sana</label>
   <input id="d-date" type="date" name="date" value="{{ d }}">
@@ -11,6 +11,18 @@
     {% for g in groups %}
     <option value="{{ g.id }}" {% if g.id == group_id %}selected{% endif %}>{{ g.name }}</option>
     {% endfor %}
+  </select>
+
+  <label for="d-sem">Semestr</label>
+  <select id="d-sem" name="semester">
+    <option value="">Avtomatik</option>
+    {% for s in semesters %}
+      <option value="{{ s.id }}" {% if semester_val == s.id|stringformat:"s" %}selected{% endif %}>
+        {{ s.name }} ({{ s.start_date|date:"d.m" }}–{{ s.end_date|date:"d.m" }})
+      </option>
+    {% endfor %}
+    <option value="std:1" {% if semester_val == "std:1" %}selected{% endif %}>1-semestr (standart)</option>
+    <option value="std:2" {% if semester_val == "std:2" %}selected{% endif %}>2-semestr (standart)</option>
   </select>
 
   <button type="submit">Ko'rish</button>

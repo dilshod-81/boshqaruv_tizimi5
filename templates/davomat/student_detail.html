@@ -1,0 +1,319 @@
+{% extends "davomat/base.html" %}
+{% block title %}{{ student.full_name }} — Talaba ma'lumotlari{% endblock %}
+
+{% block content %}
+<div class="row row-between mb-12">
+  <h1 class="m-0">{{ student.full_name }}</h1>
+  <div class="row">
+    <a class="btn" href="{% url 'enroll' student.pk %}">{% if student.face %}Yuzni yangilash{% else %}Yuzni kiritish{% endif %}</a>
+    {% if not show_teachers %}
+      <a class="btn" href="{% url 'groups' %}">← Guruhlar</a>
+    {% else %}
+      <a class="btn" href="{% url 'present_list' %}?date={{ day|date:'Y-m-d' }}">← O'tganlar</a>
+    {% endif %}
+  </div>
+</div>
+
+{# ---- Talabaning asosiy ma'lumotlari ---- #}
+<div class="panel">
+  <div class="row row-top">
+    {% if student.photo %}
+      <img src="{{ student.photo.url }}" alt="{{ student.full_name }}" class="photo">
+    {% endif %}
+    <div class="grow-220">
+      <p class="mb-6">
+        <strong>Guruh:</strong> {{ student.group.name|default:"Guruhsiz" }}
+        {% if show_teachers and student.group and student.group.teacher %}
+          &nbsp;|&nbsp; <strong>Ustoz:</strong> {{ student.group.teacher.full_name }}
+        {% endif %}
+        &nbsp;|&nbsp; <strong>PIN:</strong> <code>{{ student.pin }}</code>
+      </p>
+      <p class="mb-6">
+        <strong>Yuz holati:</strong>
+        {% if student.face %}
+          <span class="ok">Kiritilgan</span>
+          {% if student.face_adapt_count %}
+            <span class="muted">(avtomatik yangilangan: {{ student.face_adapt_count }} marta{% if student.face_updated_at %}, {{ student.face_updated_at|date:"d.m.Y H:i" }}{% endif %})</span>
+          {% elif student.face_updated_at %}
+            <span class="muted">({{ student.face_updated_at|date:"d.m.Y H:i" }})</span>
+          {% endif %}
+        {% else %}
+          <span class="bad">Kiritilmagan</span>
+        {% endif %}
+      </p>
+      <p class="muted m-0">
+        Qo'shilgan: {{ student.created_at|date:"d.m.Y" }}
+        {% if student.created_by %} · Qo'shgan: {{ student.created_by.full_name }}{% endif %}
+      </p>
+    </div>
+  </div>
+</div>
+
+{# ---- Sana va semestr filtri ---- #}
+<form method="get" class="daybar-form">
+  <label for="sd-date">Sana</label>
+  <input id="sd-date" type="date" name="date" value="{{ day|date:'Y-m-d' }}">
+  <label for="sd-sem">Semestr</label>
+  <select id="sd-sem" name="semester">
+    <option value="">Avtomatik</option>
+    {% for s in semesters %}
+      <option value="{{ s.id }}" {% if semester_val == s.id|stringformat:"s" %}selected{% endif %}>
+        {{ s.name }} ({{ s.start_date|date:"d.m" }}–{{ s.end_date|date:"d.m" }})
+      </option>
+    {% endfor %}
+    <option value="std:1" {% if semester_val == "std:1" %}selected{% endif %}>1-semestr (standart)</option>
+    <option value="std:2" {% if semester_val == "std:2" %}selected{% endif %}>2-semestr (standart)</option>
+  </select>
+  <button type="submit" class="primary">Ko'rish</button>
+  <a class="daybtn" href="?date={{ prev_day|date:'Y-m-d' }}{% if semester_val %}&semester={{ semester_val }}{% endif %}">← Oldingi kun</a>
+  <a class="daybtn" href="?date={{ today|date:'Y-m-d' }}{% if semester_val %}&semester={{ semester_val }}{% endif %}">Bugun</a>
+  <a class="daybtn" href="?date={{ next_day|date:'Y-m-d' }}{% if semester_val %}&semester={{ semester_val }}{% endif %}">Keyingi kun →</a>
+</form>
+
+{# ---- 1. KUNLIK DAVOMAT ---- #}
+<h2>1. Kunlik davomat — {{ day|date:"d.m.Y" }}</h2>
+<div class="panel">
+  <div class="row row-between">
+    <div>
+      <strong>Kunlik holat:</strong>
+      {% if daily_status == "came" %}
+        <span class="ok">{{ daily_status_label }}</span>
+      {% elif daily_status == "excused" %}
+        <strong class="txt-excused">{{ daily_status_label }}</strong>
+      {% elif daily_status == "wrong_room" %}
+        <strong class="txt-excused">{{ daily_status_label }}</strong>
+      {% elif daily_status == "absent" %}
+        <span class="bad">{{ daily_status_label }}</span>
+      {% else %}
+        <span class="muted">{{ daily_status_label }}</span>
+      {% endif %}
+    </div>
+    {% if not show_teachers and not daily_att and student.group %}
+    <form method="post" action="{% url 'excuse_toggle' student.pk %}">
+      {% csrf_token %}
+      <input type="hidden" name="date" value="{{ day|date:'Y-m-d' }}">
+      <input type="hidden" name="next" value="student_detail">
+      <button type="submit" class="btn">
+        {% if daily_excused %}Sabablini bekor qilish{% else %}Sababli deb belgilash{% endif %}
+      </button>
+    </form>
+    {% endif %}
+  </div>
+
+  {% if daily_att %}
+  <h3>Davomat qaydlar</h3>
+  <div class="tablewrap">
+    <table>
+      <tr>
+        <th>O'tgan vaqti</th>
+        <th>Dars vaqti</th>
+        <th>Fan / Mavzu</th>
+      </tr>
+      {% for a in daily_att %}
+      <tr>
+        <td><strong class="ok">{{ a.checked_at|time:"H:i:s" }}</strong></td>
+        <td>
+          {% if a.lesson and a.lesson.start_time %}
+            {{ a.lesson.start_time|time:"H:i" }}–{{ a.lesson.end_time|time:"H:i" }}
+          {% else %}-{% endif %}
+        </td>
+        <td>{% if a.lesson and a.lesson.topic %}{{ a.lesson.topic }}{% else %}-{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+  {% elif daily_lessons or daily_slots %}
+  <p class="muted mt-8">
+    {% if daily_slots %}
+      Jadvaldagi darslar:
+      {% for sl in daily_slots %}{{ sl.start_time|time:"H:i" }}–{{ sl.end_time|time:"H:i" }}{% if sl.subject %} ({{ sl.subject }}){% endif %}{% if sl.room %} [{{ sl.room }}]{% endif %}{% if not forloop.last %}, {% endif %}{% endfor %}
+    {% else %}
+      Bu kunda dars mavjud, lekin talaba davomatdan o'tmagan.
+    {% endif %}
+  </p>
+  {% endif %}
+
+  {% if daily_wrong_rooms %}
+  <h3>Boshqa xonada aniqlangan</h3>
+  <div class="tablewrap">
+    <table>
+      <tr><th>Vaqt</th><th>Kutilgan xona</th><th>Aniqlangan xona</th></tr>
+      {% for w in daily_wrong_rooms %}
+      <tr class="row-excused">
+        <td>{{ w.seen_at|time:"H:i:s" }}</td>
+        <td>{{ w.expected_room|default:"-" }}</td>
+        <td><strong class="txt-excused">{{ w.seen_room }}</strong></td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+  {% endif %}
+
+  {% if daily_movements or daily_sightings %}
+  <details class="mt-10">
+    <summary>Kameradagi harakatlar ({{ daily_movements|length }} chiqish/qaytish, {{ daily_sightings|length }} kamera qaydi)</summary>
+    {% if daily_movements %}
+    <div class="tablewrap mt-8">
+      <table>
+        <tr><th>Vaqt</th><th>Hodisa</th><th>Manba</th><th>Xona</th><th>Tashqarida</th></tr>
+        {% for m in daily_movements %}
+        <tr>
+          <td>{{ m.occurred_at|time:"H:i:s" }}</td>
+          <td>{% if m.event == "left" %}<strong class="txt-excused">Chiqdi</strong>{% elif m.event == "returned" %}<strong class="ok">Qaytdi</strong>{% else %}Kirdi{% endif %}</td>
+          <td>{{ m.get_source_display }}</td>
+          <td>{{ m.room|default:"-" }}</td>
+          <td>{% if m.duration_seconds %}{{ m.duration_minutes }} daq{% else %}-{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </table>
+    </div>
+    {% endif %}
+    {% if daily_sightings %}
+    <div class="tablewrap mt-8">
+      <table>
+        <tr><th>Vaqt</th><th>Kamera</th><th>Xona / Joy</th></tr>
+        {% for s in daily_sightings %}
+        <tr>
+          <td>{{ s.seen_at|time:"H:i:s" }}</td>
+          <td>{{ s.camera_name|default:"Kamera" }}</td>
+          <td>{{ s.room|default:"-" }}</td>
+        </tr>
+        {% endfor %}
+      </table>
+    </div>
+    {% endif %}
+  </details>
+  {% endif %}
+</div>
+
+{# ---- 2. HAFTALIK DAVOMAT ---- #}
+<div class="row row-baseline">
+  <h2>2. Haftalik davomat — {{ week_start|date:"d.m.Y" }} – {{ week_end|date:"d.m.Y" }}</h2>
+  <div class="row">
+    <a class="btn" href="?date={{ prev_week_day|date:'Y-m-d' }}{% if semester_val %}&semester={{ semester_val }}{% endif %}">← Oldingi hafta</a>
+    <a class="btn" href="?date={{ next_week_day|date:'Y-m-d' }}{% if semester_val %}&semester={{ semester_val }}{% endif %}">Keyingi hafta →</a>
+  </div>
+</div>
+
+<div class="stats-grid">
+  <div class="panel stat-card">
+    <div class="stat-num">{{ week_total_days }}</div>
+    <div class="muted">Dars kuni</div>
+  </div>
+  <div class="panel stat-card">
+    <div class="stat-num stat-came">{{ week_came_count }}</div>
+    <div class="muted">Keldi</div>
+  </div>
+  <div class="panel stat-card">
+    <div class="stat-num stat-excused">{{ week_exc_count }}</div>
+    <div class="muted">Sababli</div>
+  </div>
+  <div class="panel stat-card">
+    <div class="stat-num stat-absent">{{ week_abs_count }}</div>
+    <div class="muted">Kelmagan</div>
+  </div>
+  <div class="panel stat-card">
+    <div class="stat-num stat-came">{{ week_pct }}%</div>
+    <div class="muted">Haftalik foiz</div>
+  </div>
+</div>
+
+<div class="panel tablewrap">
+  <table>
+    <tr>
+      <th>Sana</th>
+      <th>Kun</th>
+      <th>Holat</th>
+      <th>O'tgan vaqti</th>
+      <th>Dars mavzusi</th>
+    </tr>
+    {% for r in week_rows %}
+    <tr {% if r.status == "excused" %}class="row-excused"{% endif %}>
+      <td>
+        <a href="?date={{ r.date|date:'Y-m-d' }}{% if semester_val %}&semester={{ semester_val }}{% endif %}">
+          {% if r.is_selected %}<strong>{{ r.date|date:"d.m.Y" }}</strong>{% else %}{{ r.date|date:"d.m.Y" }}{% endif %}
+        </a>
+      </td>
+      <td>{{ r.weekday }}</td>
+      <td>
+        {% if r.status == "came" %}<span class="ok">{{ r.status_label }}</span>
+        {% elif r.status == "excused" %}<strong class="txt-excused">{{ r.status_label }}</strong>
+        {% elif r.status == "absent" %}<span class="bad">{{ r.status_label }}</span>
+        {% else %}<span class="muted">-</span>{% endif %}
+      </td>
+      <td>{% if r.times %}{{ r.times|join:", " }}{% else %}-{% endif %}</td>
+      <td>{% if r.topics %}{{ r.topics|join:", " }}{% else %}-{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+
+{# ---- 3. SEMESTRDAGI DAVOMAT ---- #}
+<h2>3. Semestrdagi davomat — {{ sem_name }} ({{ sem_start|date:"d.m.Y" }} – {{ sem_end|date:"d.m.Y" }})</h2>
+
+<div class="stats-grid">
+  <div class="panel stat-card">
+    <div class="stat-num">{{ sem_total_days }}</div>
+    <div class="muted">Jami dars kuni</div>
+  </div>
+  <div class="panel stat-card">
+    <div class="stat-num stat-came">{{ sem_came_days }}</div>
+    <div class="muted">Kelgan kun ({{ sem_lessons_attended }} para)</div>
+  </div>
+  <div class="panel stat-card">
+    <div class="stat-num stat-excused">{{ sem_exc_days }}</div>
+    <div class="muted">Sababli</div>
+  </div>
+  <div class="panel stat-card">
+    <div class="stat-num stat-absent">{{ sem_abs_days }}</div>
+    <div class="muted">Sababsiz kelmagan</div>
+  </div>
+  <div class="panel stat-card">
+    <div class="stat-num stat-came">{{ sem_pct }}%</div>
+    <div class="muted">Semestr foizi</div>
+  </div>
+  {% if sem_exits or sem_wrong_room_count %}
+  <div class="panel stat-card">
+    <div class="stat-num stat-excused">{{ sem_exits }}</div>
+    <div class="muted">Chiqish ({{ sem_away_minutes }} daq) / Boshqa xona: {{ sem_wrong_room_count }}</div>
+  </div>
+  {% endif %}
+</div>
+
+<div class="panel tablewrap">
+  {% if sem_rows %}
+  <table>
+    <tr>
+      <th>Sana</th>
+      <th>Kun</th>
+      <th>Holat</th>
+      <th>O'tgan vaqti</th>
+      <th>Dars mavzusi</th>
+      <th>Izoh</th>
+    </tr>
+    {% for r in sem_rows %}
+    <tr {% if r.status == "excused" %}class="row-excused"{% endif %}>
+      <td><a href="?date={{ r.date|date:'Y-m-d' }}{% if semester_val %}&semester={{ semester_val }}{% endif %}">{{ r.date|date:"d.m.Y" }}</a></td>
+      <td>{{ r.weekday }}</td>
+      <td>
+        {% if r.status == "came" %}<span class="ok">{{ r.status_label }}</span>
+        {% elif r.status == "excused" %}<strong class="txt-excused">{{ r.status_label }}</strong>
+        {% else %}<span class="bad">{{ r.status_label }}</span>{% endif %}
+      </td>
+      <td>{% if r.times %}{{ r.times|join:", " }}{% else %}-{% endif %}</td>
+      <td>{% if r.topics %}{{ r.topics|join:", " }}{% else %}-{% endif %}</td>
+      <td>
+        {% if r.wrong_rooms %}
+          <span class="txt-excused">
+            {% for w in r.wrong_rooms %}{{ w.seen_room }} xonada ({{ w.seen_at|time:"H:i" }}){% if not forloop.last %}, {% endif %}{% endfor %}
+          </span>
+        {% else %}-{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">Ushbu semestrda hali dars kunlari qayd etilmagan.</p>
+  {% endif %}
+</div>
+{% endblock %}

@@ -50,10 +50,14 @@
 
 {% if selected_student %}
 <div class="panel">
-  <h2>{{ selected_student.full_name }} — kunlik harakat tarixi ({{ day|date:"d.m.Y" }})</h2>
+  <h2>
+    <a class="stud-link" href="{% url 'student_detail' selected_student.pk %}?date={{ day|date:'Y-m-d' }}">{{ selected_student.full_name }}</a>
+    — kunlik harakat tarixi ({{ day|date:"d.m.Y" }})
+  </h2>
   <p class="muted">
     Guruh: {{ selected_student.group.name|default:"-" }}
     {% if selected_student.pin %} · PIN: {{ selected_student.pin }}{% endif %}
+    · <a href="{% url 'student_detail' selected_student.pk %}?date={{ day|date:'Y-m-d' }}">To'liq davomat profili (kunlik, haftalik, semestr) →</a>
   </p>
   <h3>Sinfga kirish / chiqish tarixi</h3>
   {% if movement_timeline %}
@@ -128,7 +132,7 @@
     </tr>
     {% for r in latest_rows %}
     <tr {% if r.wrong_room %}class="row-excused"{% endif %}>
-      <td><strong>{{ r.student.full_name }}</strong></td>
+      <td><a class="stud-link" href="{% url 'student_detail' r.student.pk %}?date={{ day|date:'Y-m-d' }}">{{ r.student.full_name }}</a></td>
       <td>{{ r.student.group.name|default:"-" }}</td>
       {% if show_teachers %}<td>{{ r.student.group.teacher.full_name|default:"-" }}</td>{% endif %}
       <td>{{ r.sighting.camera_name|default:"Kamera" }}</td>

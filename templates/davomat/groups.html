@@ -52,7 +52,13 @@
   <!-- guruhlar ro'yxati (tanlash uchun) -->
   {% if groups %}
   <div class="card">
-    <h2>Guruhlar</h2>
+    <div class="row between">
+      <h2>Guruhlar</h2>
+      <div class="row">
+        <a class="btn-link" href="{% url 'group_export' %}?format=pdf">Barchasi (PDF)</a>
+        <a class="btn-link gray" href="{% url 'group_export' %}?format=xlsx">Barchasi (Excel)</a>
+      </div>
+    </div>
     <div class="row mt-10" id="group-tabs">
       {% for g in groups %}
         <button type="button" class="gray tab" data-target="group-{{ g.pk }}">
@@ -69,6 +75,8 @@
     <div class="row between">
       <h2>{{ g.name }} <span class="meta">({{ g.students.all|length }} ta o'quvchi)</span></h2>
       <div class="row">
+        <a class="btn-link" href="{% url 'group_export' %}?group={{ g.pk }}&amp;format=pdf">Ro'yxat (PDF)</a>
+        <a class="btn-link gray" href="{% url 'group_export' %}?group={{ g.pk }}&amp;format=xlsx">Excel (.xlsx)</a>
         <form method="post" action="{% url 'group_rename' g.pk %}" class="row">
           {% csrf_token %}
           <input type="text" name="name" value="{{ g.name }}" maxlength="100" class="minw-110">
@@ -85,7 +93,7 @@
     <div class="mt-12">
       {% for s in g.students.all %}
         <div class="student">
-          <div class="name">{{ s.full_name }}</div>
+          <div class="name"><a href="{% url 'student_detail' s.pk %}">{{ s.full_name }}</a></div>
           <div class="meta">
             PIN: {{ s.pin }} ·
             {% if s.face %}
@@ -98,6 +106,7 @@
             {% else %}
               <span class="no">yuz kiritilmagan</span>
             {% endif %}
+            · <a href="{% url 'student_detail' s.pk %}">batafsil / davomat</a>
             · <a href="{% url 'enroll' s.pk %}">{% if s.face %}yuzni yangilash{% else %}yuzni kiritish{% endif %}</a>
           </div>
           <details>
