@@ -5,7 +5,7 @@ import math
 import re
 import zipfile
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -141,6 +141,139 @@ def _is_real_image(f):
         return False
     finally:
         f.seek(0)
+
+
+def _lesson_time_range(lesson):
+    if not lesson:
+        return "-"
+    if lesson.start_time and lesson.end_time:
+        return f"{lesson.start_time:%H:%M}–{lesson.end_time:%H:%M}"
+    if lesson.start_time:
+        return f"{lesson.start_time:%H:%M}"
+    return "-"
+
+
+def _lesson_label(lesson, include_group=False):
+    parts = []
+    if include_group and lesson.group_id:
+        parts.append(lesson.group.name)
+    tr = _lesson_time_range(lesson)
+    if tr != "-":
+        parts.append(tr)
+    sched = getattr(lesson, "schedule", None)
+    subj = sched.subject.strip() if sched and sched.subject else ""
+    tur = sched.get_tur_display() if sched and sched.tur else ""
+    if subj and tur:
+        parts.append(f"{subj} ({tur})")
+    elif subj:
+        parts.append(subj)
+    elif tur:
+        parts.append(tur)
+    if lesson.topic:
+        parts.append(lesson.topic.strip())
+    return " — ".join(parts) if parts else f"Dars #{lesson.pk}"
+
+
+def build_lesson_rows(lessons, students_qs, day):
+    """Har bir dars (para) kesimida xulosa: jami, o'tgan, sababli, o'tmagan."""
+    lessons = list(lessons)
+    if not lessons:
+        return []
+    group_ids = {l.group_id for l in lessons}
+    totals = {
+        r["group_id"]: r["n"]
+        for r in students_qs.filter(group_id__in=group_ids)
+        .order_by()
+        .values("group_id")
+        .annotate(n=Count("id"))
+    }
+    lesson_ids = [l.pk for l in lessons]
+    att_by_lesson = defaultdict(set)
+    for lid, sid in (
+        Attendance.objects.filter(lesson_id__in=lesson_ids, student__in=students_qs)
+        .values_list("lesson_id", "student_id")
+    ):
+        att_by_lesson[lid].add(sid)
+
+    sababli_by_group = defaultdict(set)
+    for sid, gid in (
+        Sababli.objects.filter(date=day, student__in=students_qs, student__group_id__in=group_ids)
+        .values_list("student_id", "student__group_id")
+    ):
+        sababli_by_group[gid].add(sid)
+
+    rows = []
+    for l in lessons:
+        total = totals.get(l.group_id, 0)
+        came_ids = att_by_lesson.get(l.pk, set())
+        c = len(came_ids)
+        exc = len(sababli_by_group.get(l.group_id, set()) - came_ids)
+        sched = getattr(l, "schedule", None)
+        rows.append({
+            "lesson": l,
+            "group": l.group,
+            "teacher": l.teacher or l.group.teacher,
+            "time_range": _lesson_time_range(l),
+            "subject": sched.subject.strip() if sched and sched.subject else "",
+            "tur": sched.get_tur_display() if sched and sched.tur else "",
+            "topic": l.topic,
+            "total": total,
+            "came": c,
+            "excused": exc,
+            "absent": max(total - c - exc, 0),
+        })
+    return rows
+
+
+def build_daily_summary_rows(lessons, groups, students_qs, day, include_unscheduled=True):
+    """Kunlik xulosa qatorlari: dars (para) bo'lsa har bir dars alohida, dars bo'lmagan guruhlar esa guruh bo'yicha."""
+    lesson_rows = build_lesson_rows(lessons, students_qs, day)
+    rows = [
+        {
+            "lesson": r["lesson"],
+            "group": r["group"],
+            "teacher": r["teacher"],
+            "time_range": r["time_range"],
+            "subject": r["subject"],
+            "tur": r["tur"],
+            "total": r["total"],
+            "came": r["came"],
+            "absent": r["absent"],
+            "excused": r["excused"],
+            "topics": [r["topic"]] if r["topic"] else [],
+            "held": bool(r["topic"]) or r["came"] > 0 or bool(r["lesson"].finalized_at),
+        }
+        for r in lesson_rows
+    ]
+    if include_unscheduled:
+        lesson_group_ids = {r["group"].id for r in lesson_rows}
+        other_groups = [g for g in groups if g.id not in lesson_group_ids]
+        if other_groups:
+            for r in build_group_rows(other_groups, students_qs, [day])[day]:
+                rows.append({
+                    "lesson": None,
+                    "time_range": "-",
+                    "subject": "",
+                    "tur": "",
+                    **r,
+                })
+    rows.sort(
+        key=lambda r: (
+            r["group"].name.casefold(),
+            r["lesson"].start_time.strftime("%H:%M:%S") if r["lesson"] and r["lesson"].start_time else "99:99:99",
+            r["lesson"].pk if r["lesson"] else 0,
+        )
+    )
+    return rows
+
+
+def _held_lesson_ids(lessons_qs, att_lesson_ids):
+    """Dars o'tilgan deb hisoblanadigan Dars IDlari (davomat, mavzu yoki yakunlangan)."""
+    return {
+        l.pk
+        for l in lessons_qs
+        if l.topic or l.finalized_at is not None or l.pk in att_lesson_ids
+    }
 
 
 def build_group_rows(groups, students_qs, days):
@@ -303,14 +436,31 @@ class DayMixin:
         return semester_range(day)
 
     def get_lessons(self, day):
-        qs = Dars.objects.filter(date=day).select_related("group", "teacher")
+        qs = Dars.objects.filter(date=day).select_related("group", "teacher", "schedule")
         user = self.request.user
         if is_teacher(user):
             qs = qs.filter(group__teacher=user.teacher_profile)
         gid = self.get_group_id()
         if gid:
             qs = qs.filter(group_id=gid)
-        return qs
+        return qs.order_by("start_time", "group__name", "id")
+
+    def get_lesson_id(self, day):
+        """?lesson=<id> faqat tanlangan kun va guruh doirasidagi dars bo'lsa qaytadi."""
+        cache = getattr(self, "_lesson_id_cache", {})
+        if day in cache:
+            return cache[day]
+        raw = (self.request.GET.get("lesson") or "").strip()
+        lid = int(raw) if raw.isdigit() and self.get_lessons(day).filter(pk=int(raw)).exists() else None
+        cache[day] = lid
+        self._lesson_id_cache = cache
+        return lid
+
+    def get_selected_lesson(self, day):
+        lid = self.get_lesson_id(day)
+        if not lid:
+            return None
+        return self.get_lessons(day).filter(pk=lid).first()
 
     def get_group_rows(self, day, only_selected=False):
         """Tanlangan kun uchun guruhlar xulosasi.
@@ -1080,15 +1230,11 @@ class TeacherProfileView(TeacherOnlyMixin, DayMixin, TemplateView):
 
         records = (
             Attendance.objects.filter(date__in=days, student__in=students_qs)
-            .select_related("student", "student__group")
+            .select_related("student", "student__group", "lesson")
             .order_by("checked_at")
         )
         by_day = defaultdict(list)
-        seen = set()
         for a in records:
-            if (a.date, a.student_id) in seen:
-                continue
-            seen.add((a.date, a.student_id))
             by_day[a.date].append(a)
 
         lessons = self.get_lessons_for_days(days, teacher, group_id)
@@ -1478,8 +1624,8 @@ class StudentDetailView(StaffOrTeacherMixin, DayMixin, TemplateView):
         # ---- 1. Kunlik ma'lumot (tanlangan sana) ----
         daily_att = list(
             Attendance.objects.filter(student=student, date=day)
-            .select_related("lesson")
-            .order_by("checked_at")
+            .select_related("lesson", "lesson__schedule")
+            .order_by("lesson__start_time", "checked_at")
         )
         daily_excused = Sababli.objects.filter(student=student, date=day).exists()
         daily_wrong_rooms = list(
@@ -1501,7 +1647,9 @@ class StudentDetailView(StaffOrTeacherMixin, DayMixin, TemplateView):
             .order_by("-seen_at")
         )
         daily_lessons = list(
-            Dars.objects.filter(group=group, date=day).order_by("start_time")
+            Dars.objects.filter(group=group, date=day)
+            .select_related("schedule")
+            .order_by("start_time", "id")
         ) if group else []
         daily_slots = list(
             DarsJadvali.objects.for_day(day).filter(group=group).order_by("start_time")
@@ -1512,7 +1660,52 @@ class StudentDetailView(StaffOrTeacherMixin, DayMixin, TemplateView):
         )
         daily_held = bool(daily_slots) or daily_group_came or any(l.topic for l in daily_lessons)
 
-        if daily_att:
+        att_by_lesson = {a.lesson_id: a for a in daily_att if a.lesson_id}
+        wr_by_lesson = {}
+        for wr in daily_wrong_rooms:
+            wr_by_lesson.setdefault(wr.lesson_id, wr)
+        daily_lesson_rows = []
+        for l in daily_lessons:
+            att_l = att_by_lesson.get(l.pk)
+            wr_l = wr_by_lesson.get(l.pk) or wr_by_lesson.get(None)
+            if att_l:
+                st_code, st_label = "came", "Keldi"
+            elif daily_excused:
+                st_code, st_label = "excused", "Sababli"
+            elif wr_l:
+                st_code, st_label = "wrong_room", "Boshqa xonada aniqlandi"
+            else:
+                st_code, st_label = "absent", "Kelmagan"
+            sched = getattr(l, "schedule", None)
+            daily_lesson_rows.append({
+                "lesson": l,
+                "time_range": _lesson_time_range(l),
+                "subject": sched.subject.strip() if sched and sched.subject else "",
+                "topic": l.topic,
+                "att": att_l,
+                "wrong_room": wr_l,
+                "status": st_code,
+                "status_label": st_label,
+            })
+
+        if daily_lesson_rows:
+            came_lessons_n = sum(1 for r in daily_lesson_rows if r["status"] == "came")
+            if came_lessons_n == len(daily_lesson_rows):
+                daily_status = "came"
+                daily_status_label = "Keldi"
+            elif came_lessons_n > 0:
+                daily_status = "partial"
+                daily_status_label = f"Qisman ({came_lessons_n}/{len(daily_lesson_rows)} para)"
+            elif daily_excused:
+                daily_status = "excused"
+                daily_status_label = "Sababli"
+            elif daily_wrong_rooms:
+                daily_status = "wrong_room"
+                daily_status_label = "Boshqa xonada aniqlandi"
+            else:
+                daily_status = "absent"
+                daily_status_label = "Kelmagan"
+        elif daily_att:
             daily_status = "came"
             daily_status_label = "Keldi"
         elif daily_excused:
@@ -1528,108 +1721,161 @@ class StudentDetailView(StaffOrTeacherMixin, DayMixin, TemplateView):
             daily_status = "no_lesson"
             daily_status_label = "Dars bo'lmagan"
 
-        # ---- 2. Haftalik davomat (tanlangan kun kirgan Du-Ya haftasi) ----
+        # ---- 2. Haftalik davomat (tanlangan kun kirgan Du-Ya haftasi, har bir para alohida) ----
         monday = day - timedelta(days=day.weekday())
         week_days = [monday + timedelta(days=i) for i in range(7)]
-        week_att = defaultdict(list)
-        for a in (
+        week_att_list = list(
             Attendance.objects.filter(student=student, date__in=week_days)
             .select_related("lesson")
-            .order_by("checked_at")
-        ):
-            week_att[a.date].append(a)
+            .order_by("lesson__start_time", "checked_at")
+        )
+        week_att_by_lesson = {a.lesson_id: a for a in week_att_list if a.lesson_id}
+        week_nolesson_by_day = defaultdict(list)
+        for a in week_att_list:
+            if not a.lesson_id:
+                week_nolesson_by_day[a.date].append(a)
         week_excused = set(
             Sababli.objects.filter(student=student, date__in=week_days)
             .values_list("date", flat=True)
         )
-        week_topics = defaultdict(list)
-        week_held = set()
+        week_held_lessons_by_day = defaultdict(list)
+        week_nolesson_held_days = set(week_nolesson_by_day.keys())
         if group:
-            for d_, topic in Dars.objects.filter(
-                group=group, date__in=week_days
-            ).order_by("start_time").values_list("date", "topic"):
-                if topic:
-                    week_topics[d_].append(topic)
-                    week_held.add(d_)
-            for d_ in (
-                Attendance.objects.filter(date__in=week_days, student__group=group)
-                .values_list("date", flat=True)
-                .distinct()
-            ):
-                week_held.add(d_)
-        week_held |= set(week_att.keys())
+            week_all_lessons = list(
+                Dars.objects.filter(group=group, date__in=week_days)
+                .select_related("schedule")
+                .order_by("date", "start_time", "id")
+            )
+            week_group_att_lids = set(
+                Attendance.objects.filter(
+                    date__in=week_days, student__group=group, lesson__isnull=False
+                ).values_list("lesson_id", flat=True)
+            )
+            week_held_lids = _held_lesson_ids(
+                week_all_lessons, week_group_att_lids | set(week_att_by_lesson.keys())
+            )
+            for l in week_all_lessons:
+                if l.pk in week_held_lids:
+                    week_held_lessons_by_day[l.date].append(l)
+            week_nolesson_held_days |= set(
+                Attendance.objects.filter(
+                    date__in=week_days, student__group=group, lesson__isnull=True
+                ).values_list("date", flat=True).distinct()
+            )
 
         week_rows = []
         week_came_count = 0
         week_exc_count = 0
         week_abs_count = 0
+        week_total_days = 0
         for d_ in week_days:
-            atts_d = week_att.get(d_, [])
-            is_held = d_ in week_held
-            if atts_d:
-                st_code = "came"
-                st_label = "Keldi"
-                week_came_count += 1
-            elif d_ in week_excused:
-                st_code = "excused"
-                st_label = "Sababli"
-                week_exc_count += 1
-            elif is_held:
-                st_code = "absent"
-                st_label = "Kelmagan"
-                week_abs_count += 1
+            day_lessons = week_held_lessons_by_day.get(d_, [])
+            if day_lessons:
+                for l in day_lessons:
+                    a = week_att_by_lesson.get(l.pk)
+                    if a:
+                        st_code, st_label = "came", "Keldi"
+                        week_came_count += 1
+                    elif d_ in week_excused:
+                        st_code, st_label = "excused", "Sababli"
+                        week_exc_count += 1
+                    else:
+                        st_code, st_label = "absent", "Kelmagan"
+                        week_abs_count += 1
+                    week_total_days += 1
+                    week_rows.append({
+                        "date": d_,
+                        "weekday": weekday_names.get(d_.weekday(), ""),
+                        "time_range": _lesson_time_range(l),
+                        "status": st_code,
+                        "status_label": st_label,
+                        "times": [_hhmm(a.checked_at)] if a else [],
+                        "topics": [l.topic] if l.topic else [],
+                        "is_selected": d_ == day,
+                    })
             else:
-                st_code = "no_lesson"
-                st_label = "-"
-            week_rows.append({
-                "date": d_,
-                "weekday": weekday_names.get(d_.weekday(), ""),
-                "status": st_code,
-                "status_label": st_label,
-                "times": [_hhmm(a.checked_at) for a in atts_d],
-                "topics": week_topics.get(d_, []),
-                "is_selected": d_ == day,
-            })
-        week_total_days = len(week_held)
+                atts_d = week_nolesson_by_day.get(d_, [])
+                is_held = d_ in week_nolesson_held_days
+                if atts_d:
+                    st_code, st_label = "came", "Keldi"
+                    week_came_count += 1
+                    week_total_days += 1
+                elif d_ in week_excused:
+                    st_code, st_label = "excused", "Sababli"
+                    week_exc_count += 1
+                    if is_held:
+                        week_total_days += 1
+                elif is_held:
+                    st_code, st_label = "absent", "Kelmagan"
+                    week_abs_count += 1
+                    week_total_days += 1
+                else:
+                    st_code, st_label = "no_lesson", "-"
+                week_rows.append({
+                    "date": d_,
+                    "weekday": weekday_names.get(d_.weekday(), ""),
+                    "time_range": "-",
+                    "status": st_code,
+                    "status_label": st_label,
+                    "times": [_hhmm(a.checked_at) for a in atts_d],
+                    "topics": [],
+                    "is_selected": d_ == day,
+                })
         week_pct = round(week_came_count * 100 / week_total_days) if week_total_days else 0
 
-        # ---- 3. Semestrdagi davomat ----
+        # ---- 3. Semestrdagi davomat (har bir para alohida) ----
         sem_start, sem_end, sem_name = self.resolve_semester(day)
-        sem_att = defaultdict(list)
-        sem_lessons_attended = 0
-        for a in (
+        sem_att_list = list(
             Attendance.objects.filter(student=student, date__range=(sem_start, sem_end))
             .select_related("lesson")
-            .order_by("checked_at")
-        ):
-            sem_att[a.date].append(a)
-            sem_lessons_attended += 1
+            .order_by("lesson__start_time", "checked_at")
+        )
+        sem_lessons_attended = len(sem_att_list)
+        sem_att_by_lesson = {a.lesson_id: a for a in sem_att_list if a.lesson_id}
+        sem_nolesson_by_day = defaultdict(list)
+        for a in sem_att_list:
+            if not a.lesson_id:
+                sem_nolesson_by_day[a.date].append(a)
         sem_excused = set(
             Sababli.objects.filter(student=student, date__range=(sem_start, sem_end))
             .values_list("date", flat=True)
         )
-        sem_topics = defaultdict(list)
-        sem_held = set()
+        sem_held_lessons_by_day = defaultdict(list)
+        sem_nolesson_held_days = set(sem_nolesson_by_day.keys())
         if group:
-            for d_, topic in Dars.objects.filter(
-                group=group, date__range=(sem_start, sem_end)
-            ).order_by("start_time").values_list("date", "topic"):
-                if topic:
-                    sem_topics[d_].append(topic)
-                    sem_held.add(d_)
-            for d_ in (
-                Attendance.objects.filter(date__range=(sem_start, sem_end), student__group=group)
-                .values_list("date", flat=True)
-                .distinct()
-            ):
-                sem_held.add(d_)
-        sem_held |= set(sem_att.keys())
+            sem_all_lessons = list(
+                Dars.objects.filter(group=group, date__range=(sem_start, sem_end))
+                .select_related("schedule")
+                .order_by("date", "start_time", "id")
+            )
+            sem_group_att_lids = set(
+                Attendance.objects.filter(
+                    date__range=(sem_start, sem_end), student__group=group, lesson__isnull=False
+                ).values_list("lesson_id", flat=True)
+            )
+            sem_held_lids = _held_lesson_ids(
+                sem_all_lessons, sem_group_att_lids | set(sem_att_by_lesson.keys())
+            )
+            for l in sem_all_lessons:
+                if l.pk in sem_held_lids:
+                    sem_held_lessons_by_day[l.date].append(l)
+            sem_nolesson_held_days |= set(
+                Attendance.objects.filter(
+                    date__range=(sem_start, sem_end), student__group=group, lesson__isnull=True
+                ).values_list("date", flat=True).distinct()
+            )
 
+        sem_wrong_by_lesson = defaultdict(list)
+        sem_wrong_nolesson_by_day = defaultdict(list)
         sem_wrong_by_day = defaultdict(list)
         for wr in WrongRoomSighting.objects.filter(
             student=student, date__range=(sem_start, sem_end)
         ).order_by("seen_at"):
             sem_wrong_by_day[wr.date].append(wr)
+            if wr.lesson_id:
+                sem_wrong_by_lesson[wr.lesson_id].append(wr)
+            else:
+                sem_wrong_nolesson_by_day[wr.date].append(wr)
 
         sem_exits = 0
         sem_away_sec = 0
@@ -1639,33 +1885,67 @@ class StudentDetailView(StaffOrTeacherMixin, DayMixin, TemplateView):
             sem_exits += p.exit_count or 0
             sem_away_sec += p.away_seconds_total or 0
 
-        sem_came_days = len(sem_att)
-        sem_exc_days = len({d_ for d_ in sem_excused if d_ not in sem_att and d_ in sem_held})
-        sem_total_days = len(sem_held)
-        sem_abs_days = max(sem_total_days - sem_came_days - sem_exc_days, 0)
-        sem_pct = round(sem_came_days * 100 / sem_total_days) if sem_total_days else 0
-
+        sem_came_days = 0
+        sem_exc_days = 0
+        sem_abs_days = 0
+        sem_total_days = 0
         sem_rows = []
-        for d_ in sorted(sem_held | set(sem_excused), reverse=True):
-            atts_d = sem_att.get(d_, [])
-            if atts_d:
-                st_code = "came"
-                st_label = "Keldi"
-            elif d_ in sem_excused:
-                st_code = "excused"
-                st_label = "Sababli"
+        all_sem_dates = sorted(
+            set(sem_held_lessons_by_day.keys()) | sem_nolesson_held_days | sem_excused,
+            reverse=True,
+        )
+        for d_ in all_sem_dates:
+            day_lessons = sem_held_lessons_by_day.get(d_, [])
+            if day_lessons:
+                for l in sorted(day_lessons, key=lambda x: (x.start_time or time.min, x.pk), reverse=True):
+                    a = sem_att_by_lesson.get(l.pk)
+                    if a:
+                        st_code, st_label = "came", "Keldi"
+                        sem_came_days += 1
+                    elif d_ in sem_excused:
+                        st_code, st_label = "excused", "Sababli"
+                        sem_exc_days += 1
+                    else:
+                        st_code, st_label = "absent", "Kelmagan"
+                        sem_abs_days += 1
+                    sem_total_days += 1
+                    sem_rows.append({
+                        "date": d_,
+                        "weekday": weekday_names.get(d_.weekday(), ""),
+                        "time_range": _lesson_time_range(l),
+                        "status": st_code,
+                        "status_label": st_label,
+                        "times": [_hhmm(a.checked_at)] if a else [],
+                        "topics": [l.topic] if l.topic else [],
+                        "wrong_rooms": sem_wrong_by_lesson.get(l.pk, []) or sem_wrong_nolesson_by_day.get(d_, []),
+                    })
             else:
-                st_code = "absent"
-                st_label = "Kelmagan"
-            sem_rows.append({
-                "date": d_,
-                "weekday": weekday_names.get(d_.weekday(), ""),
-                "status": st_code,
-                "status_label": st_label,
-                "times": [_hhmm(a.checked_at) for a in atts_d],
-                "topics": sem_topics.get(d_, []),
-                "wrong_rooms": sem_wrong_by_day.get(d_, []),
-            })
+                atts_d = sem_nolesson_by_day.get(d_, [])
+                is_held = d_ in sem_nolesson_held_days
+                if atts_d:
+                    st_code, st_label = "came", "Keldi"
+                    sem_came_days += 1
+                    sem_total_days += 1
+                elif d_ in sem_excused:
+                    st_code, st_label = "excused", "Sababli"
+                    if is_held:
+                        sem_exc_days += 1
+                        sem_total_days += 1
+                else:
+                    st_code, st_label = "absent", "Kelmagan"
+                    sem_abs_days += 1
+                    sem_total_days += 1
+                sem_rows.append({
+                    "date": d_,
+                    "weekday": weekday_names.get(d_.weekday(), ""),
+                    "time_range": "-",
+                    "status": st_code,
+                    "status_label": st_label,
+                    "times": [_hhmm(a.checked_at) for a in atts_d],
+                    "topics": [],
+                    "wrong_rooms": sem_wrong_by_day.get(d_, []),
+                })
+        sem_pct = round(sem_came_days * 100 / sem_total_days) if sem_total_days else 0
 
         context.update({
             "student": student,
@@ -1687,6 +1967,7 @@ class StudentDetailView(StaffOrTeacherMixin, DayMixin, TemplateView):
             "daily_movements": daily_movements,
             "daily_sightings": daily_sightings,
             "daily_lessons": daily_lessons,
+            "daily_lesson_rows": daily_lesson_rows,
             "daily_slots": daily_slots,
             "daily_status": daily_status,
             "daily_status_label": daily_status_label,
@@ -1725,26 +2006,88 @@ class PresentListView(StaffOrTeacherMixin, DayMixin, TemplateView):
         context["group_id"] = self.get_group_id()
         context["semesters"] = self.get_semesters()
         context["semester_val"] = self.get_semester_param()
-        group_rows = self.get_group_rows(day, only_selected=True)
-        if not context["group_id"]:
-            group_rows = [r for r in group_rows if r["came"] > 0]
-        context["group_rows"] = group_rows
-        context["lessons"] = self.get_lessons(day)
+        lessons = list(self.get_lessons(day))
+        selected_lesson = self.get_selected_lesson(day)
+        lesson_id = selected_lesson.pk if selected_lesson else None
+        context["lessons"] = lessons
+        context["selected_lesson"] = selected_lesson
+        context["lesson_id"] = lesson_id
+
         # guruh tanlanmasa hamma o'quvchilar, tanlansa faqat shu guruh
         students = self.get_group_students()
-        came = (
+        if selected_lesson:
+            students = students.filter(group_id=selected_lesson.group_id)
+
+        came_qs = (
             Attendance.objects.filter(date=day, student__in=students)
             .select_related(
                 "student", "student__group", "student__group__teacher",
-                "student__created_by", "lesson",
+                "student__created_by", "lesson", "lesson__schedule",
             )
-            .order_by("checked_at")
+            .order_by("lesson__start_time", "checked_at")
         )
+        if selected_lesson:
+            came_qs = came_qs.filter(lesson_id=selected_lesson.pk)
+        came = list(came_qs)
         context["came"] = came
+
+        summary_lessons = [selected_lesson] if selected_lesson else lessons
+        lesson_rows = build_lesson_rows(summary_lessons, students, day)
+        if not context["group_id"] and not selected_lesson:
+            lesson_rows = [r for r in lesson_rows if r["came"] > 0]
+        context["lesson_rows"] = lesson_rows
+
+        if selected_lesson:
+            groups_for_summary = self.get_groups().filter(pk=selected_lesson.group_id)
+        elif context["group_id"]:
+            groups_for_summary = self.get_groups().filter(pk=context["group_id"])
+        else:
+            groups_for_summary = self.get_groups()
+        group_rows = build_daily_summary_rows(
+            summary_lessons,
+            groups_for_summary,
+            students,
+            day,
+            include_unscheduled=not selected_lesson,
+        )
+        if not context["group_id"] and not selected_lesson:
+            group_rows = [r for r in group_rows if r["came"] > 0]
+        context["group_rows"] = group_rows
+
+        by_lesson = defaultdict(list)
+        for a in came:
+            by_lesson[a.lesson_id].append(a)
+        lesson_sections = []
+        for l in summary_lessons:
+            items = by_lesson.get(l.pk, [])
+            if items or selected_lesson:
+                sched = getattr(l, "schedule", None)
+                lesson_sections.append({
+                    "lesson": l,
+                    "group": l.group,
+                    "time_range": _lesson_time_range(l),
+                    "subject": sched.subject.strip() if sched and sched.subject else "",
+                    "tur": sched.get_tur_display() if sched and sched.tur else "",
+                    "topic": l.topic,
+                    "items": items,
+                })
+        if None in by_lesson:
+            lesson_sections.append({
+                "lesson": None,
+                "group": None,
+                "time_range": "-",
+                "subject": "",
+                "tur": "",
+                "topic": "",
+                "items": by_lesson[None],
+            })
+        context["lesson_sections"] = lesson_sections
+
+        came_student_ids = {a.student_id for a in came}
         # sababli deb belgilanganlar (o'zi kelib o'tgan bo'lsa, ikki marta chiqmaydi)
         context["excused"] = (
             Sababli.objects.filter(date=day, student__in=students)
-            .exclude(student_id__in=came.values_list("student_id", flat=True))
+            .exclude(student_id__in=came_student_ids)
             .select_related("student", "student__group", "student__group__teacher")
             .order_by("student__full_name")
         )
@@ -1757,42 +2100,145 @@ class AbsentListView(StaffOrTeacherMixin, DayMixin, TemplateView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         day = self.get_day()
+        lessons = list(self.get_lessons(day))
+        selected_lesson = self.get_selected_lesson(day)
+        lesson_id = selected_lesson.pk if selected_lesson else None
         students = self.get_group_students()
-        came_ids = Attendance.objects.filter(date=day).values_list("student_id", flat=True)
+        if selected_lesson:
+            students = students.filter(group_id=selected_lesson.group_id)
+
+        students_list = list(
+            students.select_related("group", "group__teacher", "created_by")
+        )
+        students_by_group = defaultdict(list)
+        for s in students_list:
+            students_by_group[s.group_id].append(s)
+
         excused_ids = set(
             Sababli.objects.filter(date=day, student__in=students)
             .values_list("student_id", flat=True)
         )
-        absent_qs = (
-            students.exclude(id__in=came_ids).select_related(
-                "group", "group__teacher", "created_by"
-            )
-        )
-        wrong_rooms = {}
-        for w in (
-            WrongRoomSighting.objects.filter(date=day, student__in=students)
-            .exclude(student_id__in=came_ids)
-            .order_by("seen_at")
-        ):
-            wrong_rooms[w.student_id] = w
-        absent_list = list(absent_qs)
-        for s in absent_list:
-            s.wrong_room = wrong_rooms.get(s.id)
+
+        wr_qs = WrongRoomSighting.objects.filter(date=day, student__in=students)
+        if selected_lesson:
+            wr_qs = wr_qs.filter(Q(lesson_id=selected_lesson.pk) | Q(lesson__isnull=True))
+        wr_by_student_lesson = {}
+        wr_by_student_any = {}
+        for w in wr_qs.order_by("seen_at"):
+            wr_by_student_lesson[(w.student_id, w.lesson_id)] = w
+            wr_by_student_any.setdefault(w.student_id, w)
+
+        summary_lessons = [selected_lesson] if selected_lesson else lessons
+        att_by_lesson = defaultdict(set)
+        if summary_lessons:
+            for lid, sid in Attendance.objects.filter(
+                date=day, lesson_id__in=[l.pk for l in summary_lessons], student__in=students
+            ).values_list("lesson_id", "student_id"):
+                att_by_lesson[lid].add(sid)
+        nolesson_came_ids = set(
+            Attendance.objects.filter(
+                date=day, lesson__isnull=True, student__in=students
+            ).values_list("student_id", flat=True)
+        ) if not selected_lesson else set()
+
+        lesson_absent_sections = []
+        absent_list = []
+        absent_seen_ids = set()
+
+        for l in summary_lessons:
+            came_l = att_by_lesson.get(l.pk, set())
+            grp_students = students_by_group.get(l.group_id, [])
+            sec_rows = []
+            for s in grp_students:
+                if s.id in came_l:
+                    continue
+                wr = wr_by_student_lesson.get((s.id, l.pk)) or wr_by_student_lesson.get((s.id, None))
+                sec_rows.append({"student": s, "wrong_room": wr})
+                if s.id not in absent_seen_ids:
+                    s.wrong_room = wr
+                    absent_list.append(s)
+                    absent_seen_ids.add(s.id)
+            if sec_rows or selected_lesson or self.get_group_id():
+                sched = getattr(l, "schedule", None)
+                lesson_absent_sections.append({
+                    "lesson": l,
+                    "group": l.group,
+                    "time_range": _lesson_time_range(l),
+                    "subject": sched.subject.strip() if sched and sched.subject else "",
+                    "tur": sched.get_tur_display() if sched and sched.tur else "",
+                    "topic": l.topic,
+                    "total": len(grp_students),
+                    "excused_count": len({s.id for s in grp_students if s.id in excused_ids and s.id not in came_l}),
+                    "absent_list": sec_rows,
+                })
+
+        if not selected_lesson:
+            lesson_group_ids = {l.group_id for l in summary_lessons}
+            unscheduled_rows = []
+            unscheduled_students = [
+                s for s in students_list if s.group_id not in lesson_group_ids
+            ]
+            for s in unscheduled_students:
+                if s.id in nolesson_came_ids:
+                    continue
+                wr = wr_by_student_any.get(s.id)
+                unscheduled_rows.append({"student": s, "wrong_room": wr})
+                if s.id not in absent_seen_ids:
+                    s.wrong_room = wr
+                    absent_list.append(s)
+                    absent_seen_ids.add(s.id)
+            if unscheduled_rows:
+                lesson_absent_sections.append({
+                    "lesson": None,
+                    "group": None,
+                    "time_range": "-",
+                    "subject": "",
+                    "tur": "",
+                    "topic": "",
+                    "total": len(unscheduled_students),
+                    "excused_count": len({
+                        s.id for s in unscheduled_students
+                        if s.id in excused_ids and s.id not in nolesson_came_ids
+                    }),
+                    "absent_list": unscheduled_rows,
+                })
 
         context["day"] = day
         context["groups"] = self.get_groups()
         context["group_id"] = self.get_group_id()
         context["semesters"] = self.get_semesters()
         context["semester_val"] = self.get_semester_param()
-        group_rows = self.get_group_rows(day, only_selected=True)
-        if not context["group_id"]:
+        context["lessons"] = lessons
+        context["selected_lesson"] = selected_lesson
+        context["lesson_id"] = lesson_id
+
+        lesson_rows = build_lesson_rows(summary_lessons, students, day)
+        if not context["group_id"] and not selected_lesson:
+            lesson_rows = [r for r in lesson_rows if r["absent"] > 0 or r["excused"] > 0]
+        context["lesson_rows"] = lesson_rows
+
+        if selected_lesson:
+            groups_for_summary = self.get_groups().filter(pk=selected_lesson.group_id)
+        elif context["group_id"]:
+            groups_for_summary = self.get_groups().filter(pk=context["group_id"])
+        else:
+            groups_for_summary = self.get_groups()
+        group_rows = build_daily_summary_rows(
+            summary_lessons,
+            groups_for_summary,
+            students,
+            day,
+            include_unscheduled=not selected_lesson,
+        )
+        if not context["group_id"] and not selected_lesson:
             group_rows = [r for r in group_rows if r["absent"] > 0 or r["excused"] > 0]
         context["group_rows"] = group_rows
-        context["group_total"] = students.count()
-        context["lessons"] = self.get_lessons(day)
+        context["group_total"] = len(students_list)
         context["excused_ids"] = excused_ids
         context["excused_count"] = len(excused_ids)
         context["absent"] = absent_list
+        context["lesson_absent_sections"] = lesson_absent_sections
+        context["absent_entries_count"] = sum(len(sec["absent_list"]) for sec in lesson_absent_sections)
         return context
 
 
@@ -1802,7 +2248,12 @@ class BoardView(StaffOrTeacherMixin, DayMixin, TemplateView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         day = self.get_day()
+        lessons = list(self.get_lessons(day))
+        selected_lesson = self.get_selected_lesson(day)
+        lesson_id = selected_lesson.pk if selected_lesson else None
         students = self.get_group_students()
+        if selected_lesson:
+            students = students.filter(group_id=selected_lesson.group_id)
         came = (
             Attendance.objects.filter(date=day, student__in=students)
             .select_related(
@@ -1810,6 +2261,8 @@ class BoardView(StaffOrTeacherMixin, DayMixin, TemplateView):
             )
             .order_by("-checked_at")
         )
+        if selected_lesson:
+            came = came.filter(lesson_id=selected_lesson.pk)
         came_ids = came.values_list("student_id", flat=True)
         excused_ids = set(
             Sababli.objects.filter(date=day, student__in=students)
@@ -1834,6 +2287,10 @@ class BoardView(StaffOrTeacherMixin, DayMixin, TemplateView):
             .select_related("student", "student__group", "lesson")
             .order_by("-seen_at")
         )
+        if selected_lesson:
+            wrong_room_list = wrong_room_list.filter(
+                Q(lesson_id=selected_lesson.pk) | Q(lesson__isnull=True)
+            )
         presences_qs = StudentPresence.objects.filter(date=day, student__in=students)
         in_room_count = presences_qs.filter(status=StudentPresence.STATUS_IN).count()
         out_room_count = presences_qs.filter(status=StudentPresence.STATUS_OUT).count()
@@ -1846,6 +2303,41 @@ class BoardView(StaffOrTeacherMixin, DayMixin, TemplateView):
             .select_related("student", "student__group", "lesson")
             .order_by("-occurred_at", "-id")[:50]
         )
+        if selected_lesson:
+            movement_list = (
+                StudentMovementEvent.objects.filter(
+                    date=day,
+                    student__in=students,
+                    event__in=[StudentMovementEvent.EVENT_LEFT, StudentMovementEvent.EVENT_RETURNED],
+                )
+                .filter(Q(lesson_id=selected_lesson.pk) | Q(lesson__isnull=True))
+                .select_related("student", "student__group", "lesson")
+                .order_by("-occurred_at", "-id")[:50]
+            )
+
+        summary_lessons = [selected_lesson] if selected_lesson else lessons
+        if selected_lesson:
+            groups_for_summary = self.get_groups().filter(pk=selected_lesson.group_id)
+        elif self.get_group_id():
+            groups_for_summary = self.get_groups().filter(pk=self.get_group_id())
+        else:
+            groups_for_summary = self.get_groups()
+        group_rows = build_daily_summary_rows(
+            summary_lessons,
+            groups_for_summary,
+            students,
+            day,
+            include_unscheduled=not selected_lesson,
+        )
+
+        if summary_lessons and not selected_lesson:
+            came_count = sum(r["came"] for r in group_rows)
+            excused_count = sum(r["excused"] for r in group_rows)
+            absent_count = sum(r["absent"] for r in group_rows)
+        else:
+            came_count = came.count()
+            excused_count = excused.count()
+            absent_count = absent.count()
 
         context.update({
             "day": day,
@@ -1854,8 +2346,10 @@ class BoardView(StaffOrTeacherMixin, DayMixin, TemplateView):
             "group_id": self.get_group_id(),
             "semesters": self.get_semesters(),
             "semester_val": self.get_semester_param(),
-            "group_rows": self.get_group_rows(day),
-            "lessons": self.get_lessons(day),
+            "group_rows": group_rows,
+            "lessons": lessons,
+            "selected_lesson": selected_lesson,
+            "lesson_id": lesson_id,
             "came": came,
             "absent": absent,
             "excused": excused,
@@ -1863,9 +2357,9 @@ class BoardView(StaffOrTeacherMixin, DayMixin, TemplateView):
             "in_room_count": in_room_count,
             "out_room_count": out_room_count,
             "movement_list": movement_list,
-            "came_count": came.count(),
-            "excused_count": excused.count(),
-            "absent_count": absent.count(),
+            "came_count": came_count,
+            "excused_count": excused_count,
+            "absent_count": absent_count,
         })
         return context
 
@@ -2141,7 +2635,7 @@ class PdfBaseView(StaffOrTeacherMixin, DayMixin, View):
 # ---------- kunlik PDF (o'tgan vaqti bilan) ----------
 
 class DailyPdfView(PdfBaseView):
-    """?date=YYYY-MM-DD (bo'lmasa bugun), ?group=<id>, ?status=present|absent, ?format=pdf|xlsx.
+    """?date=YYYY-MM-DD (bo'lmasa bugun), ?group=<id>, ?lesson=<id>, ?status=present|absent, ?format=pdf|xlsx.
     Har bir o'quvchi: davomatdan o'tgan vaqti, dars vaqti, holati (Keldi / Sababli / Kelmagan)."""
 
     def get(self, request, *args, **kwargs):
@@ -2152,25 +2646,81 @@ class DailyPdfView(PdfBaseView):
         fmt = request.GET.get("format", "pdf").strip().lower()
 
         students_qs, group_name = self.scope()
+        selected_lesson = self.get_selected_lesson(day)
+        lesson_tag = ""
+        lesson_info = ""
+        if selected_lesson:
+            students_qs = students_qs.filter(group_id=selected_lesson.group_id)
+            group_name = selected_lesson.group.name
+            lesson_tag = (
+                f"_{selected_lesson.start_time:%H%M}"
+                if selected_lesson.start_time else f"_dars{selected_lesson.pk}"
+            )
+            lesson_info = _lesson_label(selected_lesson)
+
         students = list(
             students_qs.select_related("group", "group__teacher")
             .order_by("group__name", "full_name")
         )
         show_teachers = not is_teacher(request.user)
 
-        atts = defaultdict(list)
-        for a in (
-            Attendance.objects.filter(date=day, student__in=students_qs)
-            .select_related("lesson").order_by("checked_at")
-        ):
-            atts[a.student_id].append(a)
+        if selected_lesson:
+            lessons_by_group = {selected_lesson.group_id: [selected_lesson]}
+        else:
+            lessons_by_group = defaultdict(list)
+            for l in self.get_lessons(day):
+                lessons_by_group[l.group_id].append(l)
+
+        att_by_student_lesson = {}
+        unscheduled_atts = defaultdict(list)
+        att_qs = Attendance.objects.filter(date=day, student__in=students_qs)
+        if selected_lesson:
+            att_qs = att_qs.filter(lesson_id=selected_lesson.pk)
+        for a in att_qs.select_related("lesson").order_by("lesson__start_time", "checked_at"):
+            if a.lesson_id:
+                att_by_student_lesson[(a.student_id, a.lesson_id)] = a
+            else:
+                unscheduled_atts[a.student_id].append(a)
         excused = set(
             Sababli.objects.filter(date=day, student__in=students_qs)
             .values_list("student_id", flat=True)
         )
 
+        # Guruh va darslar kesimida qatorlar (ketma-ket darslar alohida chiqadi)
+        students_by_group = defaultdict(list)
+        group_order = []
+        for s in students:
+            if s.group_id not in students_by_group:
+                group_order.append(s.group_id)
+            students_by_group[s.group_id].append(s)
+
+        entries = []
+        for gid in group_order:
+            grp_students = students_by_group[gid]
+            grp_lessons = lessons_by_group.get(gid, [])
+            if grp_lessons:
+                for l in grp_lessons:
+                    for s in grp_students:
+                        entries.append((s, l, att_by_student_lesson.get((s.id, l.pk))))
+                if not selected_lesson:
+                    for s in grp_students:
+                        for a in unscheduled_atts.get(s.id, []):
+                            entries.append((s, None, a))
+            else:
+                for s in grp_students:
+                    items = unscheduled_atts.get(s.id, [])
+                    if items:
+                        for a in items:
+                            entries.append((s, a.lesson, a))
+                    else:
+                        entries.append((s, None, None))
+
         if status_filter == "absent":
-            return self._export_absent(day, group_name, students, atts, excused, students_qs, show_teachers, fmt)
+            return self._export_absent(
+                day, group_name, entries, excused, students_qs,
+                show_teachers, fmt, selected_lesson=selected_lesson,
+                lesson_tag=lesson_tag, lesson_info=lesson_info,
+            )
 
         st = _pdf_styles()
         header = ["T/r", "F.I.SH.", "Guruh"]
@@ -2184,9 +2734,8 @@ class DailyPdfView(PdfBaseView):
 
         n_came = n_exc = n_abs = 0
         row_num = 0
-        for s in students:
-            items = atts.get(s.id)
-            if status_filter == "present" and not items:
+        for s, lesson, a in entries:
+            if status_filter == "present" and a is None:
                 continue
             row_num += 1
             teacher = s.group.teacher.full_name if s.group and s.group.teacher else "-"
@@ -2206,36 +2755,33 @@ class DailyPdfView(PdfBaseView):
             if show_teachers:
                 xlsx_lead.append((teacher, 2, False))
 
-            if items:
+            if lesson and lesson.start_time and lesson.end_time:
+                lesson_time = f"{lesson.start_time:%H:%M} - {lesson.end_time:%H:%M}"
+            else:
+                lesson_time = "-"
+
+            if a is not None:
                 n_came += 1
-                for i, a in enumerate(items):
-                    lesson = a.lesson
-                    if lesson and lesson.start_time and lesson.end_time:
-                        lesson_time = f"{lesson.start_time:%H:%M} - {lesson.end_time:%H:%M}"
-                    else:
-                        lesson_time = "-"
-                    checked = _hhmm(a.checked_at)
-                    rows.append((lead if i == 0 else [""] * len(lead)) + [
-                        lesson_time, checked, "Keldi",
-                    ])
-                    styles.append(("BACKGROUND", (last_col, len(rows) - 1), (last_col, len(rows) - 1),
-                                   colors.HexColor("#d9f2e0")))
-                    xlsx_rows.append(
-                        (xlsx_lead if i == 0 else [("", 3, False)] * len(xlsx_lead))
-                        + [(lesson_time, 3, False), (checked, 3, False), ("Keldi", 4, False)]
-                    )
+                checked = _hhmm(a.checked_at)
+                rows.append(lead + [lesson_time, checked, "Keldi"])
+                styles.append(("BACKGROUND", (last_col, len(rows) - 1), (last_col, len(rows) - 1),
+                               colors.HexColor("#d9f2e0")))
+                xlsx_rows.append(
+                    xlsx_lead
+                    + [(lesson_time, 3, False), (checked, 3, False), ("Keldi", 4, False)]
+                )
             elif s.id in excused:
                 n_exc += 1
-                rows.append(lead + ["-", "-", "Sababli"])
+                rows.append(lead + [lesson_time, "-", "Sababli"])
                 styles.append(("BACKGROUND", (last_col, len(rows) - 1), (last_col, len(rows) - 1),
                                colors.HexColor("#fde7b0")))
-                xlsx_rows.append(xlsx_lead + [("-", 3, False), ("-", 3, False), ("Sababli", 6, False)])
+                xlsx_rows.append(xlsx_lead + [(lesson_time, 3, False), ("-", 3, False), ("Sababli", 6, False)])
             else:
                 n_abs += 1
-                rows.append(lead + ["-", "-", "Kelmagan"])
+                rows.append(lead + [lesson_time, "-", "Kelmagan"])
                 styles.append(("TEXTCOLOR", (last_col, len(rows) - 1), (last_col, len(rows) - 1),
                                colors.HexColor("#b42318")))
-                xlsx_rows.append(xlsx_lead + [("-", 3, False), ("-", 3, False), ("Kelmagan", 5, False)])
+                xlsx_rows.append(xlsx_lead + [(lesson_time, 3, False), ("-", 3, False), ("Kelmagan", 5, False)])
 
         is_present_only = status_filter == "present"
         file_prefix = "otganlar" if is_present_only else "kunlik_davomat"
@@ -2251,7 +2797,7 @@ class DailyPdfView(PdfBaseView):
             xlsx_widths += [16, 14, 14]
             return _xlsx_response(
                 sheet_name=f"{'Otganlar' if is_present_only else 'Kunlik'} {day:%d.%m}",
-                filename=f"{file_prefix}_{day:%Y-%m-%d}.xlsx",
+                filename=f"{file_prefix}_{day:%Y-%m-%d}{lesson_tag}.xlsx",
                 header=header,
                 data_rows=xlsx_rows,
                 col_widths=xlsx_widths,
@@ -2262,46 +2808,60 @@ class DailyPdfView(PdfBaseView):
             widths.append(50 * mm)
         widths += [32 * mm, 28 * mm, 28 * mm]
 
-        info = [
+        info_line = (
             f"Sana: {day:%d.%m.%Y} &nbsp;|&nbsp; Guruh: {escape(group_name)} "
-            f"&nbsp;|&nbsp; O'quvchilar: {row_num}",
-        ]
+            f"&nbsp;|&nbsp; Yozuvlar: {row_num}"
+        )
+        if lesson_info:
+            info_line += f" &nbsp;|&nbsp; Dars: {escape(lesson_info)}"
+        info = [info_line]
         if not is_present_only:
             info.append(f"O'tgan: {n_came} &nbsp;|&nbsp; Sababli: {n_exc} &nbsp;|&nbsp; Kelmagan: {n_abs}")
 
         return _pdf_response(
             title=title,
-            filename=f"{file_prefix}_{day:%Y-%m-%d}.pdf",
+            filename=f"{file_prefix}_{day:%Y-%m-%d}{lesson_tag}.pdf",
             rows=rows, styles=styles, col_widths=widths, info=info,
         )
 
-    def _export_absent(self, day, group_name, students, atts, excused, students_qs, show_teachers, fmt):
-        wrong_rooms = {}
-        for w in (
-            WrongRoomSighting.objects.filter(date=day, student__in=students_qs)
-            .exclude(student_id__in=atts.keys())
-            .order_by("seen_at")
-        ):
-            wrong_rooms[w.student_id] = w
+    def _export_absent(
+        self, day, group_name, entries, excused, students_qs,
+        show_teachers, fmt, selected_lesson=None, lesson_tag="", lesson_info="",
+    ):
+        wr_by_student_lesson = {}
+        wr_by_student_any = {}
+        wr_qs = WrongRoomSighting.objects.filter(date=day, student__in=students_qs)
+        if selected_lesson:
+            wr_qs = wr_qs.filter(Q(lesson_id=selected_lesson.pk) | Q(lesson__isnull=True))
+        for w in wr_qs.order_by("seen_at"):
+            wr_by_student_lesson[(w.student_id, w.lesson_id)] = w
+            wr_by_student_any.setdefault(w.student_id, w)
 
         st = _pdf_styles()
         header = ["T/r", "F.I.SH.", "Guruh"]
         if show_teachers:
             header.append("Ustoz")
-        header += ["Holati", "Izoh"]
+        header += ["Dars vaqti", "Holati", "Izoh"]
         status_col = len(header) - 2
         rows = [header]
         xlsx_rows = []
-        styles = _base_table_style(st) + [("ALIGN", (status_col, 0), (status_col, -1), "CENTER")]
+        styles = _base_table_style(st) + [("ALIGN", (status_col - 1, 0), (status_col, -1), "CENTER")]
 
         n_exc = n_abs = row_num = 0
-        for s in students:
-            if atts.get(s.id):
+        for s, lesson, a in entries:
+            if a is not None:
                 continue
             row_num += 1
             teacher = s.group.teacher.full_name if s.group and s.group.teacher else "-"
             is_exc = s.id in excused
-            wr = wrong_rooms.get(s.id)
+            if lesson:
+                wr = wr_by_student_lesson.get((s.id, lesson.pk)) or wr_by_student_lesson.get((s.id, None))
+            else:
+                wr = wr_by_student_any.get(s.id)
+            if lesson and lesson.start_time and lesson.end_time:
+                lesson_time = f"{lesson.start_time:%H:%M} - {lesson.end_time:%H:%M}"
+            else:
+                lesson_time = "-"
             if is_exc:
                 n_exc += 1
                 status_text = "Sababli"
@@ -2317,7 +2877,7 @@ class DailyPdfView(PdfBaseView):
             ]
             if show_teachers:
                 row.append(Paragraph(escape(teacher), st["small"]))
-            row += [status_text, Paragraph(escape(note), st["small"])]
+            row += [lesson_time, status_text, Paragraph(escape(note), st["small"])]
             rows.append(row)
 
             r_idx = len(rows) - 1
@@ -2334,6 +2894,7 @@ class DailyPdfView(PdfBaseView):
             if show_teachers:
                 xrow.append((teacher, 2, False))
             xrow += [
+                (lesson_time, 3, False),
                 (status_text, 6 if is_exc else 5, False),
                 (note, 2, False),
             ]
@@ -2343,29 +2904,35 @@ class DailyPdfView(PdfBaseView):
             xlsx_widths = [6, 36, 20]
             if show_teachers:
                 xlsx_widths.append(26)
-            xlsx_widths += [16, 34]
+            xlsx_widths += [16, 16, 34]
             return _xlsx_response(
                 sheet_name=f"Otmaganlar {day:%d.%m}",
-                filename=f"otmaganlar_{day:%Y-%m-%d}.xlsx",
+                filename=f"otmaganlar_{day:%Y-%m-%d}{lesson_tag}.xlsx",
                 header=header,
                 data_rows=xlsx_rows,
                 col_widths=xlsx_widths,
             )
 
-        widths = [10 * mm, 70 * mm, 36 * mm]
+        widths = [10 * mm, 66 * mm, 34 * mm]
         if show_teachers:
-            widths.append(48 * mm)
-        widths += [28 * mm, 58 * mm]
+            widths.append(46 * mm)
+        widths += [28 * mm, 26 * mm, 54 * mm]
+
+        info_line = (
+            f"Sana: {day:%d.%m.%Y} &nbsp;|&nbsp; Guruh: {escape(group_name)} "
+            f"&nbsp;|&nbsp; Jami o'tmaganlar: {row_num}"
+        )
+        if lesson_info:
+            info_line += f" &nbsp;|&nbsp; Dars: {escape(lesson_info)}"
 
         return _pdf_response(
             title=f"Davomatdan o'tmaganlar {day:%d.%m.%Y}",
-            filename=f"otmaganlar_{day:%Y-%m-%d}.pdf",
+            filename=f"otmaganlar_{day:%Y-%m-%d}{lesson_tag}.pdf",
             rows=rows,
             styles=styles,
             col_widths=widths,
             info=[
-                f"Sana: {day:%d.%m.%Y} &nbsp;|&nbsp; Guruh: {escape(group_name)} "
-                f"&nbsp;|&nbsp; Jami o'tmaganlar: {row_num}",
+                info_line,
                 f"Sababli: {n_exc} &nbsp;|&nbsp; Sababsiz kelmagan: {n_abs}",
             ],
         )
@@ -2375,7 +2942,7 @@ class DailyPdfView(PdfBaseView):
 
 class WeeklyPdfView(PdfBaseView):
     """?date=YYYY-MM-DD (shu sana kirgan hafta), ?week=prev (o'tgan hafta), ?group=<id>.
-    Katakda davomatdan o'tgan vaqti (kunning birinchi davomati) ko'rsatiladi."""
+    Har bir para alohida ko'rsatiladi; bir kunda ketma-ket darslar bo'lsa katakda har biri chiqadi."""
 
     def get(self, request, *args, **kwargs):
         day = self.get_day()
@@ -2390,24 +2957,32 @@ class WeeklyPdfView(PdfBaseView):
         )
         group_of = {s.id: s.group_id for s in students}
 
-        came = {}                      # (o'quvchi, kun) -> "HH:MM"
-        came_days = defaultdict(set)   # o'quvchi -> kunlar
-        held = defaultdict(set)        # guruh -> dars o'tgan kunlar
-        for sid, d, checked_at in (
+        atts = list(
             Attendance.objects.filter(date__in=week, student__in=students_qs)
-            .order_by("checked_at")
-            .values_list("student_id", "date", "checked_at")
-        ):
-            if (sid, d) in came:  # kunning birinchi davomati
-                continue
-            came[(sid, d)] = _hhmm(checked_at)
-            came_days[sid].add(d)
-            held[group_of.get(sid)].add(d)
-        for g_id, d, topic in Dars.objects.filter(
-            date__in=week, group__in=self.get_groups()
-        ).values_list("group_id", "date", "topic"):
-            if topic:
-                held[g_id].add(d)
+            .select_related("lesson")
+            .order_by("lesson__start_time", "checked_at")
+        )
+        att_by_student_lesson = {}
+        nolesson_att = {}
+        att_lesson_ids = set()
+        nolesson_held = set()
+        for a in atts:
+            if a.lesson_id:
+                att_by_student_lesson[(a.student_id, a.lesson_id)] = a
+                att_lesson_ids.add(a.lesson_id)
+            else:
+                nolesson_att.setdefault((a.student_id, a.date), a)
+                nolesson_held.add((group_of.get(a.student_id), a.date))
+
+        all_lessons = list(
+            Dars.objects.filter(date__in=week, group__in=self.get_groups())
+            .order_by("start_time", "id")
+        )
+        held_lids = _held_lesson_ids(all_lessons, att_lesson_ids)
+        held_lessons = defaultdict(list)
+        for l in all_lessons:
+            if l.pk in held_lids:
+                held_lessons[(l.group_id, l.date)].append(l)
 
         excused = set(
             Sababli.objects.filter(date__in=week, student__in=students_qs)
@@ -2429,23 +3004,58 @@ class WeeklyPdfView(PdfBaseView):
                 Paragraph(escape(s.group.name) if s.group else "-", st["small"]),
             ]
             count = 0
+            total_lessons = 0
             for i, d in enumerate(week):
-                t = came.get((s.id, d))
+                day_lessons = held_lessons.get((s.group_id, d), [])
                 cell = (3 + i, n)
-                if t:
-                    row.append(t)
-                    count += 1
-                    day_totals[i] += 1
-                    styles.append(("BACKGROUND", cell, cell, colors.HexColor("#d9f2e0")))
-                elif (s.id, d) in excused:
-                    row.append("Sababli")
-                    styles.append(("BACKGROUND", cell, cell, colors.HexColor("#fde7b0")))
-                    styles.append(("TEXTCOLOR", cell, cell, colors.HexColor("#8a5200")))
+                if day_lessons:
+                    lines = []
+                    n_ok = 0
+                    n_exc = 0
+                    for l in day_lessons:
+                        a = att_by_student_lesson.get((s.id, l.pk))
+                        if a:
+                            lines.append(_hhmm(a.checked_at))
+                            n_ok += 1
+                        elif (s.id, d) in excused:
+                            lines.append("Sababli")
+                            n_exc += 1
+                        else:
+                            lines.append("-")
+                    row.append("\n".join(lines))
+                    count += n_ok
+                    day_totals[i] += n_ok
+                    total_lessons += len(day_lessons)
+                    if n_ok == len(day_lessons):
+                        styles.append(("BACKGROUND", cell, cell, colors.HexColor("#d9f2e0")))
+                    elif n_ok > 0:
+                        styles.append(("BACKGROUND", cell, cell, colors.HexColor("#fff4c2")))
+                    elif n_exc > 0:
+                        styles.append(("BACKGROUND", cell, cell, colors.HexColor("#fde7b0")))
+                        styles.append(("TEXTCOLOR", cell, cell, colors.HexColor("#8a5200")))
+                    else:
+                        styles.append(("TEXTCOLOR", cell, cell, colors.HexColor("#b42318")))
                 else:
-                    row.append("-")
-                    styles.append(("TEXTCOLOR", cell, cell, colors.HexColor("#b42318")))
-            total_days = len(held.get(s.group_id, set()) | came_days.get(s.id, set()))
-            row.append(f"{count}/{total_days}")
+                    a = nolesson_att.get((s.id, d))
+                    is_held = (s.group_id, d) in nolesson_held
+                    if a:
+                        row.append(_hhmm(a.checked_at))
+                        count += 1
+                        day_totals[i] += 1
+                        total_lessons += 1
+                        styles.append(("BACKGROUND", cell, cell, colors.HexColor("#d9f2e0")))
+                    elif (s.id, d) in excused:
+                        row.append("Sababli")
+                        if is_held:
+                            total_lessons += 1
+                        styles.append(("BACKGROUND", cell, cell, colors.HexColor("#fde7b0")))
+                        styles.append(("TEXTCOLOR", cell, cell, colors.HexColor("#8a5200")))
+                    else:
+                        row.append("-")
+                        if is_held:
+                            total_lessons += 1
+                        styles.append(("TEXTCOLOR", cell, cell, colors.HexColor("#b42318")))
+            row.append(f"{count}/{total_lessons}")
             rows.append(row)
 
         rows.append(["", "Kunlik jami o'tganlar", ""] + [str(x) for x in day_totals] + [""])
@@ -2459,9 +3069,10 @@ class WeeklyPdfView(PdfBaseView):
             info=[
                 f"Hafta: {week[0]:%d.%m.%Y} - {week[-1]:%d.%m.%Y} &nbsp;|&nbsp; "
                 f"Guruh: {escape(group_name)} &nbsp;|&nbsp; O'quvchilar: {len(students)}",
-                '<font color="#12805c">Yashil</font> - davomatdan o\'tgan vaqti &nbsp;|&nbsp; '
+                '<font color="#12805c">Yashil</font> - barcha paraga kelgan &nbsp;|&nbsp; '
+                '<font color="#8a7a00">Sariq</font> - qisman kelgan &nbsp;|&nbsp; '
                 '<font color="#8a5200">To\'q sariq</font> - sababli &nbsp;|&nbsp; '
-                '<font color="#b42318">-</font> - sababsiz o\'tmagan',
+                '<font color="#b42318">-</font> - kelmagan (Jami: o\'tgan/darslar)',
             ],
         )
 
@@ -2500,22 +3111,35 @@ class SemesterPdfView(PdfBaseView):
         )
         group_of = {s.id: s.group_id for s in students}
 
-        # davomat: o'quvchi -> o'tgan kunlar; guruh -> dars o'tgan kunlar
-        came = defaultdict(set)
-        held = defaultdict(set)
-        for sid, d in (
-            Attendance.objects.filter(date__range=(start, end), student__in=students_qs)
-            .values_list("student_id", "date").distinct()
-        ):
-            came[sid].add(d)
-            held[group_of.get(sid)].add(d)
+        # Har bir dars (para) alohida hisoblanadi; jadvalsiz davomatlar esa kuniga 1 birlik
+        att_lessons = defaultdict(set)
+        att_nolesson_days = defaultdict(set)
+        att_lesson_ids = set()
+        nolesson_held_days = defaultdict(set)
+        lesson_date_map = {}
 
-        # mavzu yozilgan darslar ham "dars o'tgan" kun hisoblanadi
-        for g_id, d, topic in Dars.objects.filter(
-            date__range=(start, end), group__in=self.get_groups()
-        ).values_list("group_id", "date", "topic"):
-            if topic:
-                held[g_id].add(d)
+        for sid, lid, d, l_date in (
+            Attendance.objects.filter(date__range=(start, end), student__in=students_qs)
+            .values_list("student_id", "lesson_id", "date", "lesson__date")
+        ):
+            if lid is not None:
+                att_lessons[sid].add(lid)
+                att_lesson_ids.add(lid)
+                lesson_date_map[lid] = l_date or d
+            else:
+                att_nolesson_days[sid].add(d)
+                nolesson_held_days[group_of.get(sid)].add(d)
+
+        all_lessons = list(
+            Dars.objects.filter(date__range=(start, end), group__in=self.get_groups())
+            .order_by("date", "start_time", "id")
+        )
+        held_lids = _held_lesson_ids(all_lessons, att_lesson_ids)
+        held_lessons_by_group = defaultdict(dict)
+        for l in all_lessons:
+            if l.pk in held_lids:
+                held_lessons_by_group[l.group_id][l.pk] = l.date
+                lesson_date_map[l.pk] = l.date
 
         excused = defaultdict(set)
         for sid, d in Sababli.objects.filter(
@@ -2524,28 +3148,38 @@ class SemesterPdfView(PdfBaseView):
             excused[sid].add(d)
 
         st = _pdf_styles()
-        header = ["T/r", "F.I.SH.", "Guruh", "Dars kuni", "O'tgan", "Sababli", "O'tmagan", "Foiz"]
+        header = ["T/r", "F.I.SH.", "Guruh", "Dars (para)", "O'tgan", "Sababli", "O'tmagan", "Foiz"]
         rows = [header]
         styles = _base_table_style(st) + [("ALIGN", (3, 0), (-1, -1), "CENTER")]
 
         tot = defaultdict(int)
         for n, s in enumerate(students, start=1):
-            cd = came.get(s.id, set())
-            held_days = held.get(s.group_id, set())
-            total_days = len(held_days | cd)
-            n_came = len(cd)
-            n_exc = len({d for d in excused.get(s.id, set()) if d not in cd and d in held_days})
-            n_abs = max(total_days - n_came - n_exc, 0)
-            pct = round(n_came * 100 / total_days) if total_days else 0
+            held_map = held_lessons_by_group.get(s.group_id, {})
+            student_lids = att_lessons.get(s.id, set())
+            all_lids = set(held_map.keys()) | student_lids
+            lesson_dates = {lesson_date_map[lid] for lid in all_lids}
+
+            student_nolesson = att_nolesson_days.get(s.id, set()) - lesson_dates
+            held_nolesson = (nolesson_held_days.get(s.group_id, set()) | student_nolesson) - lesson_dates
+
+            total_lessons = len(all_lids) + len(held_nolesson)
+            n_came = len(student_lids) + len(student_nolesson)
+            exc_dates = excused.get(s.id, set())
+            n_exc = (
+                sum(1 for lid in all_lids if lid not in student_lids and lesson_date_map[lid] in exc_dates)
+                + sum(1 for d in held_nolesson if d not in student_nolesson and d in exc_dates)
+            )
+            n_abs = max(total_lessons - n_came - n_exc, 0)
+            pct = round(n_came * 100 / total_lessons) if total_lessons else 0
 
             rows.append([
                 str(n),
                 Paragraph(escape(s.full_name), st["small"]),
                 Paragraph(escape(s.group.name) if s.group else "-", st["small"]),
-                str(total_days), str(n_came), str(n_exc), str(n_abs), f"{pct}%",
+                str(total_lessons), str(n_came), str(n_exc), str(n_abs), f"{pct}%",
             ])
             bg = "#d9f2e0" if pct >= 80 else "#fff4c2" if pct >= 60 else "#ffd9b3"
-            if total_days:
+            if total_lessons:
                 styles.append(("BACKGROUND", (7, n), (7, n), colors.HexColor(bg)))
             if n_abs:
                 styles.append(("TEXTCOLOR", (6, n), (6, n), colors.HexColor("#b42318")))
@@ -2564,7 +3198,7 @@ class SemesterPdfView(PdfBaseView):
             info=[
                 f"Davr: {start:%d.%m.%Y} - {end:%d.%m.%Y} &nbsp;|&nbsp; "
                 f"Guruh: {escape(group_name)} &nbsp;|&nbsp; O'quvchilar: {len(students)}",
-                "Dars kuni - guruhda dars o'tgan kunlar soni. "
+                "Dars (para) - guruhda o'tilgan darslar soni (ketma-ket darslar alohida hisoblanadi). "
                 '<font color="#12805c">Yashil</font> - 80% va undan yuqori &nbsp;|&nbsp; '
                 '<font color="#8a7a00">Sariq</font> - 60-79% &nbsp;|&nbsp; '
                 '<font color="#b45309">Shaftoli</font> - 60% dan past',

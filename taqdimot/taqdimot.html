@@ -1,0 +1,623 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aqlli Video Davomat — Startapp 1-o'rin uchun 15 slayd</title>
+<style>
+  :root {
+    --bg: #070d19;
+    --surface: #111b30;
+    --surface-2: #16233e;
+    --border: #223457;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --dim: #64748b;
+    --cyan: #38bdf8;
+    --emerald: #22c55e;
+    --indigo: #818cf8;
+    --amber: #f59e0b;
+    --rose: #f43f5e;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; background: #040812; color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    overflow: hidden;
+  }
+  .stage {
+    height: 100vh; width: 100vw; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; padding: 14px 18px 62px;
+  }
+  .deck {
+    position: relative;
+    width: min(96vw, calc((100vh - 86px) * 16 / 9));
+    aspect-ratio: 16 / 9;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    overflow: hidden;
+    box-shadow: 0 28px 80px rgba(0,0,0,0.65);
+  }
+  .slide {
+    position: absolute; inset: 0; padding: 26px 42px 44px;
+    display: flex; flex-direction: column;
+    opacity: 0; pointer-events: none; transform: translateX(24px);
+    transition: opacity .28s ease, transform .28s ease;
+    background:
+      radial-gradient(circle at 92% 8%, rgba(56,189,248,0.11), transparent 36%),
+      radial-gradient(circle at 8% 92%, rgba(34,197,94,0.08), transparent 34%),
+      var(--bg);
+  }
+  .slide.active { opacity: 1; pointer-events: auto; transform: translateX(0); }
+  .s-top {
+    display: flex; justify-content: space-between; align-items: center;
+    padding-bottom: 10px; border-bottom: 1px solid rgba(34,52,87,.7); margin-bottom: 14px;
+    font-size: 12px; font-weight: 700; letter-spacing: .06em;
+  }
+  .s-top .sec { color: var(--cyan); text-transform: uppercase; }
+  .s-top .num { color: var(--dim); font-variant-numeric: tabular-nums; }
+  h1.title { margin: 0 0 6px; font-size: clamp(20px, 2.3vw, 30px); line-height: 1.2; }
+  p.sub { margin: 0 0 18px; color: var(--muted); font-size: clamp(12px, 1.15vw, 15px); }
+  .body { flex: 1; display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; flex: 1; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; flex: 1; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; flex: 1; }
+  .card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+    padding: 16px 18px; display: flex; flex-direction: column; gap: 8px;
+    position: relative; overflow: hidden;
+  }
+  .card.alt { background: var(--surface-2); }
+  .card.top-cyan::before, .card.top-emerald::before, .card.top-indigo::before,
+  .card.top-amber::before, .card.top-rose::before {
+    content: ""; position: absolute; top: 0; left: 0; right: 0; height: 4px;
+  }
+  .card.top-cyan::before { background: var(--cyan); }
+  .card.top-emerald::before { background: var(--emerald); }
+  .card.top-indigo::before { background: var(--indigo); }
+  .card.top-amber::before { background: var(--amber); }
+  .card.top-rose::before { background: var(--rose); }
+  .card.left-cyan { border-left: 4px solid var(--cyan); }
+  .card.left-emerald { border-left: 4px solid var(--emerald); }
+  .card.left-indigo { border-left: 4px solid var(--indigo); }
+  .card.left-amber { border-left: 4px solid var(--amber); }
+  .card.left-rose { border-left: 4px solid var(--rose); }
+  .pill {
+    display: inline-block; align-self: flex-start; padding: 4px 11px; border-radius: 999px;
+    font-size: 11px; font-weight: 700; letter-spacing: .04em;
+    border: 1px solid currentColor; background: rgba(56,189,248,.1);
+  }
+  .c-cyan { color: var(--cyan); }
+  .c-emerald { color: var(--emerald); }
+  .c-indigo { color: var(--indigo); }
+  .c-amber { color: var(--amber); }
+  .c-rose { color: var(--rose); }
+  .card h3 { margin: 0; font-size: clamp(14px, 1.3vw, 17px); }
+  .card p, .card li { margin: 0; color: var(--muted); font-size: clamp(11px, 1.02vw, 13.5px); line-height: 1.48; }
+  .card ul { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 6px; }
+  .kpi-val { font-size: clamp(22px, 2.5vw, 34px); font-weight: 800; line-height: 1.1; }
+  .hero { display: grid; grid-template-columns: 1.35fr 1fr; gap: 24px; flex: 1; align-items: center; }
+  .hero h1 { font-size: clamp(26px, 3.2vw, 42px); line-height: 1.15; margin: 12px 0; }
+  .formula {
+    background: #091224; border: 1px solid var(--emerald); border-radius: 10px;
+    padding: 12px 14px; text-align: center; font-weight: 700; color: var(--emerald);
+    font-size: clamp(12px, 1.15vw, 15px);
+  }
+  .cam-sim {
+    background: #060b14; border: 1.5px solid var(--emerald); border-radius: 12px;
+    padding: 12px; height: 170px; position: relative;
+  }
+  .face-box {
+    position: absolute; border: 2px solid var(--emerald); border-radius: 4px;
+  }
+  .face-box span {
+    position: absolute; top: -20px; left: -2px; background: var(--emerald); color: #051210;
+    font-size: 10px; font-weight: 800; padding: 2px 6px; border-radius: 3px; white-space: nowrap;
+  }
+  .face-box.b2 { border-color: var(--cyan); }
+  .face-box.b2 span { background: var(--cyan); }
+  table.cmp { width: 100%; border-collapse: collapse; font-size: clamp(11px, 1vw, 13px); }
+  table.cmp th, table.cmp td {
+    padding: 9px 12px; border: 1px solid var(--border); text-align: left;
+  }
+  table.cmp th { background: #152442; color: var(--text); }
+  table.cmp td { background: var(--surface); color: var(--muted); }
+  table.cmp th:last-child, table.cmp td:last-child {
+    background: #0f2828; color: var(--emerald); font-weight: 700;
+  }
+  .bar-wrap { background: #1b2b4b; height: 9px; border-radius: 99px; overflow: hidden; margin: 4px 0; }
+  .bar-fill { height: 100%; border-radius: 99px; }
+  .budget-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; }
+  .budget-grid b { font-size: clamp(10px, .92vw, 12px); }
+  .budget-grid p { font-size: clamp(9px, .82vw, 11px); line-height: 1.35; }
+  .s-foot {
+    position: absolute; bottom: 12px; left: 42px; right: 42px;
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 11px; color: var(--dim); border-top: 1px solid rgba(34,52,87,.7); padding-top: 8px;
+  }
+  .prog { width: 180px; height: 4px; background: #1b2b4b; border-radius: 99px; overflow: hidden; }
+  .prog > i { display: block; height: 100%; background: var(--cyan); }
+
+  /* Boshqaruv paneli */
+  .controls {
+    position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%);
+    display: flex; gap: 8px; align-items: center; z-index: 20;
+    background: rgba(17,27,48,.92); border: 1px solid var(--border);
+    padding: 6px 12px; border-radius: 999px; backdrop-filter: blur(8px);
+  }
+  .controls button, .controls a.dl-btn {
+    background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 999px; padding: 6px 14px; font-size: 12.5px; cursor: pointer; font-weight: 600;
+    text-decoration: none; display: inline-flex; align-items: center;
+  }
+  .controls button:hover, .controls a.dl-btn:hover { border-color: var(--cyan); color: var(--cyan); }
+  .controls a.dl-btn { border-color: var(--emerald); color: var(--emerald); }
+  .controls .counter { font-size: 12.5px; color: var(--muted); padding: 0 8px; font-variant-numeric: tabular-nums; }
+
+  /* Grid ko'rish rejimi */
+  body.overview .stage { padding: 20px; overflow: auto; display: block; height: auto; }
+  body.overview { overflow: auto; }
+  body.overview .deck {
+    width: 100%; max-width: 1400px; margin: 0 auto 70px; aspect-ratio: auto;
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px;
+    background: transparent; border: 0; box-shadow: none; overflow: visible;
+  }
+  body.overview .slide {
+    position: relative; opacity: 1; pointer-events: auto; transform: none;
+    aspect-ratio: 16 / 9; border: 1px solid var(--border); border-radius: 12px; cursor: pointer;
+    padding: 14px 18px 26px;
+  }
+  body.overview .slide:hover { border-color: var(--cyan); }
+  body.overview .s-foot { display: none; }
+
+  @media print {
+    html, body { overflow: visible; height: auto; background: var(--bg); }
+    .controls { display: none !important; }
+    .stage { padding: 0; display: block; height: auto; }
+    .deck { width: 100%; aspect-ratio: auto; border: 0; box-shadow: none; }
+    .slide {
+      position: relative; opacity: 1 !important; transform: none !important;
+      page-break-after: always; break-after: page; height: 100vh; width: 100vw;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="deck" id="deck">
+
+    <!-- 1 -->
+    <section class="slide active" data-sec="Muqova">
+      <div class="hero">
+        <div>
+          <span class="pill c-cyan">STARTAPP • 1-O'RIN UCHUN TAQDIMOT • EDTECH &amp; AI</span>
+          <h1>Aqlli Video Davomat va Kampus Monitoring Tizimi</h1>
+          <p class="sub">Startapp uchun 1-o'rinlik yechim: oddiy veb-kameralar orqali 100+ talabani real vaqtda tanish, soxta rasm/ekranlarni bloklash, xona-koridor harakatini kuzatish va avtomatik hisobot shakllantirish platformasi.</p>
+          <div class="grid-3">
+            <div class="card top-cyan"><div class="kpi-val c-cyan">100+</div><p>Parallel yuz tanish</p></div>
+            <div class="card top-emerald"><div class="kpi-val c-emerald">4 qatlam</div><p>Anti-Spoofing himoya</p></div>
+            <div class="card top-indigo"><div class="kpi-val c-indigo">1-o'rin</div><p>Startapp maqsadi</p></div>
+          </div>
+        </div>
+        <div class="card alt">
+          <strong class="c-cyan" style="font-size:12px;letter-spacing:.05em">ISHLAB TURGAN TIZIM HOLATI</strong>
+          <div class="cam-sim">
+            <div class="face-box" style="left:22px;top:48px;width:74px;height:86px"><span>Aliyev V. ✓ Keldi</span></div>
+            <div class="face-box b2" style="left:165px;top:56px;width:68px;height:78px"><span>Karimova M. ✓ Jonli</span></div>
+          </div>
+          <ul>
+            <li><b>Pilot bazada:</b> 133 ta talaba (80 ta yuz profili)</li>
+            <li><b>Avtomatik testlar:</b> 41 ta test — 100% OK</li>
+            <li><b>Jadval va davomat:</b> 38 slot • 252 qayd</li>
+            <li><b>PDF hisobotlar:</b> Kunlik / Haftalik / Semestr</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2 -->
+    <section class="slide" data-sec="01 • Muammo va ehtiyoj">
+      <h1 class="title">An'anaviy davomatda 4 ta tizimli yo'qotish</h1>
+      <p class="sub">Ta'lim muassasalari va o'quv markazlarida nazorat qo'lda yoki eskirgan usullarda qolib ketmoqda.</p>
+      <div class="grid-2">
+        <div class="card left-rose"><span class="pill c-rose">MUAMMO 01</span><h3>Vaqt yo'qotilishi</h3><p>Har bir dars boshida 5–10 daqiqa qo'lda yo'qlama qilishga ketadi. Yiliga bir guruhda o'nlab soat dars vaqti yo'qoladi.</p></div>
+        <div class="card left-amber"><span class="pill c-amber">MUAMMO 02</span><h3>Soxta davomat xavfi</h3><p>Qog'oz jurnalda bir talaba o'rniga boshqasi belgilashi, oddiy foto/video tizimlarda esa telefon ekranidan rasm ko'rsatib aldash mumkin.</p></div>
+        <div class="card left-indigo"><span class="pill c-indigo">MUAMMO 03</span><h3>Dars paytidagi nazoratsizlik</h3><p>Talaba dars boshida ko'rinib, 10 daqiqadan so'ng xonadan chiqib ketsa yoki boshqa xonada yursa, standart tizimlar buni bilmaydi.</p></div>
+        <div class="card left-cyan"><span class="pill c-cyan">MUAMMO 04</span><h3>Hisobot va integratsiya kechikishi</h3><p>Qog'oz va Excel jadvallarini umumlashtirish ko'p mehnat talab qiladi, dekanat va ota-onalarga ma'lumot kech yetib boradi.</p></div>
+      </div>
+    </section>
+
+    <!-- 3 -->
+    <section class="slide" data-sec="02 • Yechim konsepsiyasi">
+      <h1 class="title">Yagona veb-platforma: Kamera → AI Tahlil → Nazorat → Hisobot</h1>
+      <p class="sub">Maxsus qimmat apparat terminallarisiz, istalgan kompyuter va oddiy kamera orqali to'liq avtomatlashtirish.</p>
+      <div class="body">
+        <div class="grid-4">
+          <div class="card top-cyan"><h3 class="c-cyan">1. Kiritish</h3><p>Talaba/ustoz yuzi 5 ta kadr yoki rasm orqali 1 daqiqada bazaga kiritiladi.</p></div>
+          <div class="card top-emerald"><h3 class="c-emerald">2. Jonli aniqlash</h3><p>Kiosk yoki o'qituvchi kamerasi bir vaqtda 40–150 yuzni ajratib, jonlilikni tekshiradi.</p></div>
+          <div class="card top-indigo"><h3 class="c-indigo">3. Aqlli qayd</h3><p>Jadval, xona va koridor kameralari solishtirilib davomat hamda harakat tarixi yoziladi.</p></div>
+          <div class="card top-amber"><h3 class="c-amber">4. Tayyor hisobot</h3><p>Real-vaqt tablo va bir bosishda Kunlik, Haftalik, Semestrlik PDF hujjatlar chiqadi.</p></div>
+        </div>
+        <div class="card alt">
+          <h3 class="c-cyan">Nima uchun aynan shu yechim?</h3>
+          <ul>
+            <li><b>Apparatsiz iqtisod:</b> $500–$1,500 lik turniket va biometrik terminallar o'rniga oddiy USB/IP kameralar ishlaydi.</li>
+            <li><b>100% brauzerda AI:</b> Yuzni aniqlash foydalanuvchi qurilmasida (Edge) bajariladi — serverga og'ir video oqimi yuklanmaydi.</li>
+            <li><b>Tashqi internetga bog'liq emas:</b> Ichki tarmoqda (LAN) barqaror ishlaydi, kechikish minimal.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4 -->
+    <section class="slide" data-sec="03 • Tizim modullari">
+      <h1 class="title">Loyihaning 6 ta asosiy funksional moduli</h1>
+      <p class="sub">Talaba kirishidan tortib rahbariyat hisobotigacha bo'lgan barcha jarayonlar yagona tizimda.</p>
+      <div class="grid-3">
+        <div class="card top-cyan"><h3 class="c-cyan">Video Kiosk (Ko'p kamerali)</h3><p>Bir ekranda bir nechta sinf va koridor kameralari, navbatsiz ommaviy qabul, zaxira PIN kirish.</p></div>
+        <div class="card top-emerald"><h3 class="c-emerald">Video Fayldan Davomat</h3><p>Yozib olingan MP4/WebM/MOV dars videosini yuklab, 150 tagacha yuzni avtomatik tahlil qilish.</p></div>
+        <div class="card top-rose"><h3 class="c-rose">Anti-Spoofing Himoya</h3><p>Ko'z yumib-ochish (EAR), 3D bosh burish, telefon ekrani ramkasi va harakatsiz rasmni aniqlash.</p></div>
+        <div class="card top-indigo"><h3 class="c-indigo">Talabani Topish &amp; Harakat</h3><p>Sinfga kirish, chiqib ketish, qaytish va boshqa xonada yurish holatlarini vaqti bilan qayd etish.</p></div>
+        <div class="card top-amber"><h3 class="c-amber">Moslashuvchan Jadval</h3><p>Semestrlar, kun/vaqt kesishuvi, umumiy ma'ruza va kunduzgi/sirtqi oqimlar uchun muddat (valid_from/until).</p></div>
+        <div class="card top-cyan"><h3 class="c-cyan">Tablo va PDF Hisobotlar</h3><p>Jonli statistika paneli, sababli belgilash, kunlik, haftalik va semestrlik tayyor PDF jadvallar.</p></div>
+      </div>
+    </section>
+
+    <!-- 5 -->
+    <section class="slide" data-sec="04 • Texnologik arxitektura">
+      <h1 class="title">Edge AI + Django Backend gibrid arxitekturasi</h1>
+      <p class="sub">Og'ir neyrotarmoq hisoblashlari brauzerda, tezkor qidiruv va biznes mantiq serverda bajariladi.</p>
+      <div class="body">
+        <div class="grid-3">
+          <div class="card top-cyan">
+            <h3 class="c-cyan">1. Mijoz qatlami (Edge AI)</h3>
+            <ul>
+              <li>@vladmandic/face-api (1.7.12)</li>
+              <li>TensorFlow.js: WebGL → WASM → CPU zaxira</li>
+              <li>SSD MobileNetV1 / TinyFaceDetector</li>
+              <li>68-nuqtali Landmark + 128D Deskriptor</li>
+              <li>DavomatLiveness (JS anti-spoofing)</li>
+              <li>Video emas, faqat 128 ta son uzatiladi</li>
+            </ul>
+          </div>
+          <div class="card top-emerald">
+            <h3 class="c-emerald">2. Server qatlami (Backend)</h3>
+            <ul>
+              <li>Python + Django 6.1 (CBV &amp; Mixins)</li>
+              <li>scikit-learn NearestNeighbors (FaceIndex)</li>
+              <li>Keshlangan ko'p namunali vektor qidiruv</li>
+              <li>attendance_service: jadval, xona, harakat</li>
+              <li>SecurityHeadersMiddleware (CSP, CORP)</li>
+              <li>Rate limit (600 so'rov/daq) &amp; Brute-force</li>
+            </ul>
+          </div>
+          <div class="card top-indigo">
+            <h3 class="c-indigo">3. Ma'lumot va Hisobot</h3>
+            <ul>
+              <li>RDBMS ORM (SQLite → PostgreSQL tayyor)</li>
+              <li>Guruh, Semestr, DarsJadvali, Dars</li>
+              <li>Student, Attendance, Sababli, CameraSighting</li>
+              <li>StudentPresence &amp; StudentMovementEvent</li>
+              <li>WrongRoomSighting (boshqa xona nazorati)</li>
+              <li>ReportLab PDF generator</li>
+            </ul>
+          </div>
+        </div>
+        <div class="card alt"><p><b>Tarmoq tejamkorligi:</b> Full-HD video oqimi (~4 Mbps) o'rniga serverga faqat 128 o'lchamli vektor (~1.5 KB JSON) yuboriladi — bitta oddiy server o'nlab xonalarni ko'tara oladi.</p></div>
+      </div>
+    </section>
+
+    <!-- 6 -->
+    <section class="slide" data-sec="05 • Sun'iy intellekt va biometrika">
+      <h1 class="title">Yuqori aniqlikdagi yuz tanish va o'z-o'zini yangilash</h1>
+      <p class="sub">Talabalar ko'rinishi, yorug'lik va rakurs o'zgarganda ham tizim barqaror taniydi.</p>
+      <div class="grid-2">
+        <div class="card top-cyan">
+          <h3 class="c-cyan">Matematik model va chegaralar</h3>
+          <div class="card alt left-cyan"><b>128-o'lchamli vektor</b><p>Har bir yuz Evklid fazosida 128 ta float qiymat bilan kodlanadi.</p></div>
+          <div class="card alt left-emerald"><b>THRESHOLD = 0.59 (Ustoz: 0.57)</b><p>Minimal masofa chegarasi — begona shaxsni adashib tanishni kamaytiradi.</p></div>
+          <div class="card alt left-indigo"><b>MARGIN = 0.05</b><p>Eng yaqin va 2-yaqin nomzod orasidagi minimal farq — o'xshashlarda xato bo'lmaydi.</p></div>
+          <div class="card alt left-amber"><b>Ko'p namunali profil (5+1)</b><p>5 ta turli rakursdagi kadr + asosiy vektor (face_samples) saqlanadi.</p></div>
+        </div>
+        <div class="card top-emerald">
+          <h3 class="c-emerald">85% / 15% Avtomatik Yuz Moslashuvi</h3>
+          <p>Talaba sochini oldirsa, ko'zoynak taqsa yoki yorug'lik o'zgarsa, tizim faqat juda ishonchli tanishda (masofa ≤ 0.42 va farq ≥ 0.12) bazadagi vektorni yangilaydi:</p>
+          <div class="formula">Yangi vektor = 0.85 × Eski vektor + 0.15 × Yangi kadr</div>
+          <h3 style="margin-top:8px">Tezkor qidiruv: scikit-learn NearestNeighbors</h3>
+          <ul>
+            <li><b>FaceIndex</b> barcha vektorlarni xotirada keshlab, 40–150 yuzni millisekundlarda moslashtiradi.</li>
+            <li>Django signallari (post_save/post_delete) kesh versiyasini darhol yangilaydi.</li>
+            <li>Guruhsiz talabalar avtomatik chetlatiladi — noto'g'ri tanishga xalaqit bermaydi.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7 -->
+    <section class="slide" data-sec="06 • Xavfsizlik va Anti-Spoofing">
+      <h1 class="title">4 qatlamli jonlilik himoyasi — rasm va telefonni bloklash</h1>
+      <p class="sub">Tizim nafaqat yuzni taniydi, balki kamera qarshisida tirik inson turganini ham isbotlaydi.</p>
+      <div class="body">
+        <div class="grid-4">
+          <div class="card top-cyan"><span class="pill c-cyan">1-QATLAM</span><h3>Ko'z yumib-ochish (EAR)</h3><p>Ko'z ochiqligi nisbati kamida 20% pasayishi (>= 0.036) kuzatiladi. Qattiq rejimda majburiy.</p></div>
+          <div class="card top-emerald"><span class="pill c-emerald">2-QATLAM</span><h3>3D Bosh burish</h3><p>Uzoq masofada bosh burilishi (yaw >= 0.095 / pitch >= 0.085) va yuz nuqtalari 3D deformatsiyasi (>= 0.035) tekshiriladi.</p></div>
+          <div class="card top-rose"><span class="pill c-rose">3-QATLAM</span><h3>Telefon ekrani detektori</h3><p>Yuz atrofidagi parallel vertikal/gorizontal ramka chiziqlarini (detectPhoneScreen) aniqlab ekranni rad etadi.</p></div>
+          <div class="card top-amber"><span class="pill c-amber">4-QATLAM</span><h3>Harakatsiz piksel tahlili</h3><p>Yuz sohasi piksellarining o'zgarishi (avgPixelDiff < 0.35) va geometriya o'zgarmasligini aniqlab suratni bloklaydi.</p></div>
+        </div>
+        <div class="card alt"><p><b>Qo'shimcha kiberxavfsizlik:</b> Zaxira PIN kiritishda brute-force himoyasi (5 xato urinish → 5 daqiqa IP blok), qat'iy CSP, Permissions-Policy (camera=(self)), CSRF himoyasi va ustoz roli izolyatsiyasi.</p></div>
+      </div>
+    </section>
+
+    <!-- 8 -->
+    <section class="slide" data-sec="07 • Ko'p kamerali Kiosk va Video tahlil">
+      <h1 class="title">Bir vaqtda ko'p kamera va 150 tagacha yuzni ommaviy tahlil</h1>
+      <p class="sub">Navbatsiz kirish (Kiosk) va yozib olingan dars videolaridan avtomatik davomat olish.</p>
+      <div class="grid-2">
+        <div class="card top-cyan">
+          <h3 class="c-cyan">Jonli Kiosk Rejimi (/)</h3>
+          <ul>
+            <li><b>Yonma-yon kamera gridi:</b> Bitta kompyuterga ulangan bir nechta USB/IP kamerani parallel boshqarish.</li>
+            <li><b>Rol va xona bog'lash:</b> Har bir kameraga xona (G-5, G-7) va rol (Sinf xonasi yoki Koridor) biriktiriladi.</li>
+            <li><b>Virtual kamera filtri:</b> OBS, ManyCam kabi virtual kameralarni avtomatik chetlab, haqiqiy kamerani tanlaydi.</li>
+            <li><b>Keshlangan takror nazorati:</b> Bir marta o'tgan talaba dars tugaguncha qayta so'rov yubormaydi.</li>
+            <li><b>Zaxira PIN + Paket:</b> Bitta so'rovda 40 tagacha yuz va 600 so'rov/daqiqa tezlik.</li>
+          </ul>
+        </div>
+        <div class="card top-emerald">
+          <h3 class="c-emerald">Ustoz Video Davomati (/video-attendance/)</h3>
+          <ul>
+            <li><b>Ikki rejim:</b> Jonli ko'p kamera oqimi YOKI tayyor video fayl (MP4, WebM, MOV) yuklash.</li>
+            <li><b>150 yuz/paket:</b> Katta auditoriya va oqim ma'ruzalari uchun videoni kadrma-kadr skanerlab barcha talabalarni ajratadi.</li>
+            <li><b>Guruh kesimida tahlil:</b> Ustoz faqat o'z guruhi yoki barcha guruhlar kesimida avtomatik belgilaydi.</li>
+            <li><b>Harakat va xona qaydnomasi:</b> Video fayl tahlili ham CameraSighting va StudentPresence jurnallariga yoziladi.</li>
+            <li><b>Jonli natija jadvali:</b> Yangi kelganlar, allaqachon o'tganlar va rad etilgan soxta kadrlar hisoblagichi.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 9 -->
+    <section class="slide" data-sec="08 • Xona nazorati va Talabani topish">
+      <h1 class="title">Sinf, Koridor va Boshqa xona harakatlarini jonli kuzatish</h1>
+      <p class="sub">Talaba darsda haqiqatan qatnashdimi yoki koridor/boshqa xonada yuribdimi — tizim aniq ko'rsatadi.</p>
+      <div class="grid-3">
+        <div class="card top-amber">
+          <h3 class="c-amber">Noto'g'ri xona nazorati</h3>
+          <p>Agar guruh jadvali G-6 xonada bo'lsa-yu, talaba G-7 xona kamerasiga tushsa:</p>
+          <ul>
+            <li>Davomat yozilmaydi!</li>
+            <li>WrongRoomSighting qayd etiladi.</li>
+            <li>Tablo va O'tmaganlar ro'yxatida ogohlantirish chiqadi.</li>
+            <li>O'z xonasiga kirishi bilan davomat yoziladi va ogohlantirish o'chadi.</li>
+          </ul>
+        </div>
+        <div class="card top-cyan">
+          <h3 class="c-cyan">Sinf ↔ Koridor harakati</h3>
+          <p>Sinf va koridor kameralari birgalikda ishlaydi:</p>
+          <ul>
+            <li>Sinf kamerasi → <b>Kirdi</b> (in_room).</li>
+            <li>Koridor kamerasi → <b>Chiqdi</b> (out_room).</li>
+            <li>Koridor kamerasi ko'rmasa ham 60 sek ko'rinmasa timeout orqali <b>Chiqdi</b> belgilanadi.</li>
+            <li>Qaytganda tashqarida bo'lgan daqiqalar hisoblanadi.</li>
+          </ul>
+        </div>
+        <div class="card top-emerald">
+          <h3 class="c-emerald">Talabani topish (/locate/)</h3>
+          <p>Rahbariyat va ustozlar uchun tezkor qidiruv:</p>
+          <ul>
+            <li>Ism, PIN, guruh va xona bo'yicha qidirish.</li>
+            <li>Talaba oxirgi marta qaysi kamera va xonada ko'ringanini ko'rish.</li>
+            <li>Kunlik to'liq <b>harakat xronologiyasi</b> (kirdi / chiqdi / qaytdi, vaqt va davomiylik).</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 10 -->
+    <section class="slide" data-sec="09 • Dars jadvali va Avtomatlashtirish">
+      <h1 class="title">Moslashuvchan jadval: Kunduzgi, Sirtqi va Umumiy ma'ruzalar</h1>
+      <p class="sub">Universitet va kollejlardagi murakkab real jadval talablari inobatga olingan.</p>
+      <div class="grid-2">
+        <div class="card top-amber">
+          <h3 class="c-amber">Haftalik va muddatli jadval mantiqi</h3>
+          <ul>
+            <li><b>Kolliziya nazorati:</b> Bir vaqtda bir guruh, ustoz yoki xonaga ikki xil dars qo'yilmaydi.</li>
+            <li><b>Umumiy ma'ruza (Potok):</b> Bir xil fan, xona va vaqtdagi Maruza uchun ko'p guruhni bitta ustozga qo'yish mumkin.</li>
+            <li><b>Sana muddati (valid_from/valid_until):</b> Kunduzgi kurs tugab (13.12), sirtqi guruh boshlansa (14.12–26.12), bir ustoz va xonaga ketma-ket jadval biriktiriladi.</li>
+            <li><b>Erta kirish oynasi (15 daq):</b> Talabalar darsdan 15 daqiqa oldin davomatdan o'ta oladi.</li>
+          </ul>
+        </div>
+        <div class="card top-indigo">
+          <h3 class="c-indigo">Darsni avtomatik yakunlash va himoya</h3>
+          <ul>
+            <li><b>Avtomatik qotirish (finalize_due_lessons):</b> Dars tugash vaqti o'tishi bilan kelgan, sababli va kelmaganlar hisoboti muhrlanadi.</li>
+            <li><b>Tarix daxlsizligi:</b> Yakunlangan dars davomati va guruhini oddiy ustoz o'zgartira yoki o'chira olmaydi — hisobotlar shaffof qoladi.</li>
+            <li><b>Mavzu va jurnal:</b> Ustoz har bir paraga mavzu yozadi, mavzular PDF hisobotlarda aks etadi.</li>
+            <li><b>Cron tayyorligi:</b> manage.py finalize_lessons buyrug'i fon rejimida ham ishlaydi.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 11 -->
+    <section class="slide" data-sec="10 • Boshqaruv va PDF hisobotlar">
+      <h1 class="title">Ustoz, Dekanat va Rahbariyat uchun qulay interfeys</h1>
+      <p class="sub">Yuz bilan kirishdan tortib bir bosishda chop etiladigan rasmiy PDF jadvallargacha.</p>
+      <div class="body">
+        <div class="grid-3">
+          <div class="card top-cyan"><h3 class="c-cyan">Yuz bilan kirish (Face Login)</h3><p>Ustoz parol terib o'tirmay, kameraga qarab 15 daqiqalik xavfsiz sessiyaga kiradi.</p></div>
+          <div class="card top-emerald"><h3 class="c-emerald">Davomat Tablosi (/board/)</h3><p>Kelganlar, kelmaganlar, sabablilar, hozir sinfda/tashqarida soni va noto'g'ri xona ogohlantirishlari.</p></div>
+          <div class="card top-indigo"><h3 class="c-indigo">Guruhlar va Sababli belgilash</h3><p>Ustoz o'z guruhlari, PIN kodlar, yuz holatini boshqaradi va uzrli sababni bir tugma bilan belgilaydi.</p></div>
+        </div>
+        <div class="card alt left-emerald">
+          <h3 class="c-emerald">3 xil rasmiy PDF Hisobot (ReportLab, A4 Landshaft)</h3>
+          <div class="grid-3">
+            <div class="card"><b>Kunlik PDF</b><p>Har bir talabaning dars vaqti, kelgan daqiqasi va holati (Keldi / Sababli / Kelmagan).</p></div>
+            <div class="card"><b>Haftalik PDF</b><p>Dushanba–Yakshanba matritsasi: har kun uchun kelish vaqti va rangli holat.</p></div>
+            <div class="card"><b>Semestrlik PDF</b><p>Butun semestr bo'yicha o'tilgan darslar, kelgan/sababli/kelmagan soni va davomat %.</p></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 12 -->
+    <section class="slide" data-sec="11 • Amaldagi natijalar">
+      <h1 class="title">Loyiha g'oya bosqichida emas — ishlab turgan tayyor tizim</h1>
+      <p class="sub">Haqiqiy ma'lumotlar bazasi va 41 ta avtomatlashtirilgan test bilan tasdiqlangan holat.</p>
+      <div class="body">
+        <div class="grid-3">
+          <div class="card left-cyan"><div class="kpi-val c-cyan">133</div><p>Faol talaba (pilot bazada)</p></div>
+          <div class="card left-emerald"><div class="kpi-val c-emerald">80</div><p>Biometrik yuz profili</p></div>
+          <div class="card left-indigo"><div class="kpi-val c-indigo">11</div><p>Guruhlar soni</p></div>
+          <div class="card left-amber"><div class="kpi-val c-amber">38</div><p>Jadval dars slotlari</p></div>
+          <div class="card left-cyan"><div class="kpi-val c-cyan">252</div><p>Qayd etilgan davomatlar</p></div>
+          <div class="card left-emerald"><div class="kpi-val c-emerald">41 / 41</div><p>Avtomatik testlar (100% OK)</p></div>
+        </div>
+        <div class="card alt" style="border-color:var(--emerald)"><p><b>Pilot tayyorlik xulosasi:</b> Tizim real dars jadvallari (kunduzgi va sirtqi), ko'p kamerali sinovlar hamda xavfsizlik testlaridan muvaffaqiyatli o'tgan — investitsiya to'g'ridan-to'g'ri masshtablashtirishga yo'naltiriladi.</p></div>
+      </div>
+    </section>
+
+    <!-- 13 -->
+    <section class="slide" data-sec="12 • Raqobat ustunligi va ROI">
+      <h1 class="title">Nima uchun xorijiy apparat terminallaridan 90% tejamkor?</h1>
+      <p class="sub">Mavjud yechimlar bilan texnik va moliyaviy taqqoslash.</p>
+      <div class="body">
+        <table class="cmp">
+          <thead>
+            <tr><th>Mezon</th><th>Qog'oz jurnal</th><th>Apparat FaceID terminal</th><th>Bizning Video Tizim</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>1 xona / kirish narxi</td><td>0 (vaqt yo'qotish)</td><td>$500 – $1,500 + montaj</td><td>~$40–$80 (oddiy kamera)</td></tr>
+            <tr><td>100+ kishini birga olish</td><td>Yo'q (10 daqiqa)</td><td>Yo'q (bitta-bitta navbat)</td><td>Ha (parallel, 150 yuzgacha)</td></tr>
+            <tr><td>Anti-Spoofing (rasm/ekran)</td><td>Yo'q</td><td>Qisman (qimmat modellar)</td><td>Ha (4 qatlamli jonli himoya)</td></tr>
+            <tr><td>Darsdan chiqib ketish nazorati</td><td>Yo'q</td><td>Yo'q (faqat kirish)</td><td>Ha (Sinf + Koridor + Timeout)</td></tr>
+            <tr><td>Noto'g'ri xonani aniqlash</td><td>Yo'q</td><td>Yo'q</td><td>Ha (WrongRoomSighting)</td></tr>
+            <tr><td>PDF hisobot va mahalliy til</td><td>Qo'lda teriladi</td><td>Cheklangan / xorijiy</td><td>Ha (100% O'zbekcha, 1 klik)</td></tr>
+          </tbody>
+        </table>
+        <div class="card alt"><p><b>ROI (Xarajatni qoplash):</b> 30 ta auditoriyali bitta kollej yoki fakultetda apparat terminallari o'rniga ushbu tizimni joriy etish kamida <b>$15,000–$35,000</b> boshlang'ich apparat xarajatini tejaydi.</p></div>
+      </div>
+    </section>
+
+    <!-- 14 -->
+    <section class="slide" data-sec="13 • Mablag' taqsimoti va Roadmap">
+      <h1 class="title">50 mln so'm yutuq puli qayerga ishlatiladi?</h1>
+      <p class="sub">Tavsiya etilgan Startapp grant byudjeti va 6 oylik amaliy bajarish bosqichlari.</p>
+      <div class="grid-2">
+        <div class="card top-cyan">
+          <h3 class="c-cyan">Yutuq puli taqsimoti: 50 mln so'm</h3>
+          <div class="budget-grid">
+            <div><b>35% • 17.5 mln — Core mahsulot va masshtab</b><div class="bar-wrap"><div class="bar-fill" style="width:35%;background:var(--cyan)"></div></div><p>PostgreSQL, Redis, Docker, API va mobil kabinetga o'tish.</p></div>
+            <div><b>25% • 12.5 mln — IP-kameralar va tarmoq</b><div class="bar-wrap"><div class="bar-fill" style="width:25%;background:var(--emerald)"></div></div><p>Sinf/koridor kameralari, RTSP shlyuzi, router va o'rnatish.</p></div>
+            <div><b>15% • 7.5 mln — Integratsiyalar</b><div class="bar-wrap"><div class="bar-fill" style="width:15%;background:var(--indigo)"></div></div><p>Telegram/SMS, HEMIS/LMS API va ota-ona bildirishnomalari.</p></div>
+            <div><b>10% • 5 mln — Pilot va o'qitish</b><div class="bar-wrap"><div class="bar-fill" style="width:10%;background:var(--amber)"></div></div><p>2–3 ta muassasada joriy etish, ustozlar treningi va qo'llab-quvvatlash.</p></div>
+            <div><b>8% • 4 mln — Xavfsizlik va test</b><div class="bar-wrap"><div class="bar-fill" style="width:8%;background:var(--rose)"></div></div><p>Yuklama testi, audit, shifrlash va zaxira nusxa.</p></div>
+            <div><b>7% • 3.5 mln — Marketing va zaxira</b><div class="bar-wrap"><div class="bar-fill" style="width:7%;background:var(--cyan)"></div></div><p>Demo kontent, sotuv materiali va kutilmagan xarajatlar.</p></div>
+          </div>
+        </div>
+        <div class="card top-emerald">
+          <h3 class="c-emerald">6 oylik rivojlanish xaritasi</h3>
+          <div class="card alt left-cyan"><b>1–2-oy: Masshtab va Bazani ko'chirish</b><p>PostgreSQL + Redis kesh, Docker konteynerizatsiya, RTSP IP-kamera ulagichi.</p></div>
+          <div class="card alt left-emerald"><b>3–4-oy: Ekotizim va Xabarnomalar</b><p>Telegram-bot (ota-onalarga kelish/ketish xabari), HEMIS / kundalik tizimlar bilan API.</p></div>
+          <div class="card alt left-indigo"><b>5-oy: Kengaytirilgan Pilot</b><p>2–3 ta ta'lim muassasasida (1,000+ talaba) real sharoitda sinov va optimizatsiya.</p></div>
+          <div class="card alt left-amber"><b>6-oy: Tijoratlashtirish (SaaS / B2B)</b><p>Bulutli ko'p muassasali versiya, litsenziya boshqaruvi va sotuvga chiqish.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 15 -->
+    <section class="slide" data-sec="14 • Xulosa va Hamkorlik taklifi">
+      <h1 class="title">Startapp 1-o'rin: ta'limda shaffoflik va xavfsizlikning yangi standarti</h1>
+      <p class="sub">Tayyor MVP + 41 ta test + aniq 50 mln so'm grant rejasi — g'oliblik uchun kuchli paket.</p>
+      <div class="body">
+        <div class="grid-2" style="grid-template-columns:1.45fr 1fr">
+          <div class="card top-emerald">
+            <h3 class="c-emerald">Nega biz bilan hamkorlik qilish foydali?</h3>
+            <ul>
+              <li><b>Startapp uchun tayyor MVP:</b> Kod bazasi, AI modeli, Anti-Spoofing, PDF hisobotlar va 41 ta test allaqachon ishlayapti.</li>
+              <li><b>Katta bozor:</b> O'zbekistondagi yuzlab OTM, texnikum, maktab va xususiy o'quv markazlari.</li>
+              <li><b>Moslashuvchan biznes model:</b> Har bir xona yoki talaba soniga qarab oylik SaaS obuna yoki muassasa litsenziyasi.</li>
+              <li><b>Mahalliy muammolarga aniq yechim:</b> Kunduzgi/sirtqi muddatlar, sinf-koridor nazorati va o'zbek tilidagi rasmiy hisobotlar.</li>
+            </ul>
+          </div>
+          <div class="card alt" style="border-color:var(--cyan)">
+            <h3 class="c-cyan">KEYINGI QADAMLAR</h3>
+            <p><b>1. Jonli Demo</b><br>15 daqiqalik real kamera va video fayl sinovini ko'rish.</p>
+            <p><b>2. 50 mln so'm grant rejasi</b><br>Har bir so'mning qayerga ishlatilishini tasdiqlash.</p>
+            <p><b>3. 6 oyda pilotdan bozorga</b><br>2–3 ta muassasa, 1,000+ talaba va SaaS sotuvga chiqish.</p>
+          </div>
+        </div>
+        <div class="card alt" style="border-color:var(--cyan);text-align:center">
+          <strong style="font-size:16px">Startapp jamoasi: loyiha bo'yicha jonli demo va 50 mln so'm grant rejasiga tayyormiz!</strong>
+          <span class="c-cyan" style="font-size:12px">Aqlli Video Davomat va Kampus Monitoring Tizimi • 2026</span>
+        </div>
+      </div>
+    </section>
+
+  </div>
+</div>
+
+<div class="controls">
+  <button id="prevBtn" type="button">← Oldingi</button>
+  <span class="counter" id="counter">01 / 15</span>
+  <button id="nextBtn" type="button">Keyingi →</button>
+  <button id="gridBtn" type="button">Barchasi (G)</button>
+  <button id="fsBtn" type="button">To'liq ekran (F)</button>
+  <a class="dl-btn" href="taqdimot_15_slayd.pdf" download="taqdimot_15_slayd.pdf">PDF yuklab olish</a>
+</div>
+
+<script>
+(function () {
+  var slides = Array.from(document.querySelectorAll('.slide'));
+  var total = slides.length;
+  var cur = 0;
+
+  slides.forEach(function (s, idx) {
+    if (idx === 0) return;
+    var sec = s.getAttribute('data-sec') || '';
+    var top = document.createElement('div');
+    top.className = 's-top';
+    top.innerHTML = '<span class="sec">' + sec + '</span><span class="num">' + String(idx + 1).padStart(2, '0') + ' / ' + String(total).padStart(2, '0') + '</span>';
+    s.insertBefore(top, s.firstChild);
+
+    var foot = document.createElement('div');
+    foot.className = 's-foot';
+    foot.innerHTML = '<span>Aqlli Video Davomat va Kampus Monitoring Tizimi • Investitsion Taqdimot (2026)</span><div class="prog"><i style="width:' + (((idx + 1) / total) * 100).toFixed(1) + '%"></i></div>';
+    s.appendChild(foot);
+  });
+
+  function show(i) {
+    cur = (i + total) % total;
+    slides.forEach(function (s, idx) { s.classList.toggle('active', idx === cur); });
+    document.getElementById('counter').textContent = String(cur + 1).padStart(2, '0') + ' / ' + String(total).padStart(2, '0');
+  }
+
+  slides.forEach(function (s, idx) {
+    s.addEventListener('click', function () {
+      if (document.body.classList.contains('overview')) {
+        document.body.classList.remove('overview');
+        show(idx);
+      }
+    });
+  });
+
+  document.getElementById('prevBtn').onclick = function () { show(cur - 1); };
+  document.getElementById('nextBtn').onclick = function () { show(cur + 1); };
+  document.getElementById('gridBtn').onclick = function () { document.body.classList.toggle('overview'); };
+  document.getElementById('fsBtn').onclick = function () {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(function () {});
+    else document.exitFullscreen().catch(function () {});
+  };
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); show(cur + 1); }
+    else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); show(cur - 1); }
+    else if (e.key === 'g' || e.key === 'G') { document.body.classList.toggle('overview'); }
+    else if (e.key === 'f' || e.key === 'F') { document.getElementById('fsBtn').click(); }
+    else if (e.key === 'Escape') { document.body.classList.remove('overview'); }
+  });
+})();
+</script>
+</body>
+</html>

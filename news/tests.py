@@ -1290,3 +1290,124 @@ class VideoCheckinTests(TestCase):
         self.assertNotIn(g_full.name, a_group_names)
         self.assertContains(r_a_all, self.s2.full_name)
         self.assertNotContains(r_a_all, s_full.full_name)
+
+    def test_consecutive_lessons_for_same_group_are_reported_separately(self):
+        import io
+        import zipfile
+        from .models import Dars
+
+        today = timezone.localdate()
+        sem = Semestr.objects.create(
+            name="2026-2027",
+            start_date=today - timedelta(days=10),
+            end_date=today + timedelta(days=20),
+            is_active=True,
+        )
+        l1 = Dars.objects.create(
+            group=self.g1,
+            date=today,
+            teacher=self.t1,
+            start_time=time(9, 0),
+            end_time=time(10, 20),
+            topic="1-para mavzu",
+        )
+        l2 = Dars.objects.create(
+            group=self.g1,
+            date=today,
+            teacher=self.t1,
+            start_time=time(10, 30),
+            end_time=time(11, 50),
+            topic="2-para mavzu",
+        )
+        # s1 ikkala paraga ham keldi, s2 faqat 1-paraga kelib 2-paradan qoldi
+        Attendance.objects.create(student=self.s1, date=today, lesson=l1)
+        Attendance.objects.create(student=self.s2, date=today, lesson=l1)
+        Attendance.objects.create(student=self.s1, date=today, lesson=l2)
+
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+
+        # 1. O'tganlar sahifasida har bir para alohida qator va bo'limda chiqadi
+        r_pres = self.client.get(f"{reverse('present_list')}?date={today:%Y-%m-%d}&group={self.g1.pk}")
+        self.assertEqual(r_pres.status_code, 200)
+        p_rows = r_pres.context["group_rows"]
+        self.assertEqual(len(p_rows), 2)
+        self.assertEqual([r["came"] for r in p_rows], [2, 1])
+        self.assertEqual(len(r_pres.context["lesson_sections"]), 2)
+        self.assertContains(r_pres, "09:00–10:20")
+        self.assertContains(r_pres, "10:30–11:50")
+
+        # 2. O'tmaganlar sahifasida s2 2-parada kelmagan sifatida ko'rinadi
+        r_abs = self.client.get(f"{reverse('absent_list')}?date={today:%Y-%m-%d}&group={self.g1.pk}")
+        self.assertEqual(r_abs.status_code, 200)
+        a_rows = r_abs.context["group_rows"]
+        self.assertEqual(len(a_rows), 2)
+        self.assertEqual([r["absent"] for r in a_rows], [0, 1])
+        self.assertIn(self.s2, r_abs.context["absent"])
+        self.assertEqual(r_abs.context["absent_entries_count"], 1)
+
+        # 3. Tablo ham ketma-ket darslarni birlashtirmaydi
+        r_board = self.client.get(f"{reverse('board')}?date={today:%Y-%m-%d}&group={self.g1.pk}")
+        self.assertEqual(r_board.status_code, 200)
+        self.assertEqual(len(r_board.context["group_rows"]), 2)
+        self.assertEqual(r_board.context["came_count"], 3)
+        self.assertEqual(r_board.context["absent_count"], 1)
+
+        # 4. Kunlik Excel (umumiy va faqat o'tmaganlar) ikkala parani ham alohida chiqaradi
+        r_daily_xlsx = self.client.get(
+            f"{reverse('daily_pdf')}?date={today:%Y-%m-%d}&group={self.g1.pk}&format=xlsx"
+        )
+        self.assertEqual(r_daily_xlsx.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(r_daily_xlsx.content)) as zf:
+            daily_xml = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        self.assertIn("09:00 - 10:20", daily_xml)
+        self.assertIn("10:30 - 11:50", daily_xml)
+        self.assertIn("Kelmagan", daily_xml)
+
+        r_abs_xlsx = self.client.get(
+            f"{reverse('daily_pdf')}?date={today:%Y-%m-%d}&group={self.g1.pk}&status=absent&format=xlsx"
+        )
+        self.assertEqual(r_abs_xlsx.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(r_abs_xlsx.content)) as zf:
+            abs_xml = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        self.assertIn(self.s2.full_name, abs_xml)
+        self.assertIn("10:30 - 11:50", abs_xml)
+        self.assertNotIn(self.s1.full_name, abs_xml)
+
+        # 5. Haftalik va Semestr PDF'lar xatosiz yaratiladi
+        r_wpdf = self.client.get(f"{reverse('weekly_pdf')}?date={today:%Y-%m-%d}&group={self.g1.pk}")
+        self.assertEqual(r_wpdf.status_code, 200)
+        self.assertEqual(r_wpdf["Content-Type"], "application/pdf")
+
+        r_spdf = self.client.get(
+            f"{reverse('semester_pdf')}?date={today:%Y-%m-%d}&group={self.g1.pk}&semester={sem.pk}"
+        )
+        self.assertEqual(r_spdf.status_code, 200)
+        self.assertEqual(r_spdf["Content-Type"], "application/pdf")
+
+        # 6. Talaba sahifasida kunlik, haftalik va semestr hisobotlari para kesimida bo'ladi
+        r_s2 = self.client.get(
+            f"{reverse('student_detail', args=[self.s2.pk])}?date={today:%Y-%m-%d}&semester={sem.pk}"
+        )
+        self.assertEqual(r_s2.status_code, 200)
+        self.assertEqual(r_s2.context["daily_status"], "partial")
+        self.assertEqual(len(r_s2.context["daily_lesson_rows"]), 2)
+        self.assertEqual(r_s2.context["week_total_days"], 2)
+        self.assertEqual(r_s2.context["week_came_count"], 1)
+        self.assertEqual(r_s2.context["week_abs_count"], 1)
+        self.assertEqual(r_s2.context["week_pct"], 50)
+        self.assertEqual(r_s2.context["sem_total_days"], 2)
+        self.assertEqual(r_s2.context["sem_came_days"], 1)
+        self.assertEqual(r_s2.context["sem_abs_days"], 1)
+        self.assertEqual(r_s2.context["sem_pct"], 50)
+
+        r_s1 = self.client.get(
+            f"{reverse('student_detail', args=[self.s1.pk])}?date={today:%Y-%m-%d}&semester={sem.pk}"
+        )
+        self.assertEqual(r_s1.status_code, 200)
+        self.assertEqual(r_s1.context["daily_status"], "came")
+        self.assertEqual(r_s1.context["week_total_days"], 2)
+        self.assertEqual(r_s1.context["week_came_count"], 2)
+        self.assertEqual(r_s1.context["week_pct"], 100)
+        self.assertEqual(r_s1.context["sem_total_days"], 2)
+        self.assertEqual(r_s1.context["sem_came_days"], 2)
+        self.assertEqual(r_s1.context["sem_pct"], 100)

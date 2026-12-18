@@ -78,9 +78,7 @@
       <strong>Kunlik holat:</strong>
       {% if daily_status == "came" %}
         <span class="ok">{{ daily_status_label }}</span>
-      {% elif daily_status == "excused" %}
-        <strong class="txt-excused">{{ daily_status_label }}</strong>
-      {% elif daily_status == "wrong_room" %}
+      {% elif daily_status == "partial" or daily_status == "excused" or daily_status == "wrong_room" %}
         <strong class="txt-excused">{{ daily_status_label }}</strong>
       {% elif daily_status == "absent" %}
         <span class="bad">{{ daily_status_label }}</span>
@@ -100,7 +98,35 @@
     {% endif %}
   </div>
 
-  {% if daily_att %}
+  {% if daily_lesson_rows %}
+  <h3>Darslar (paralar) kesimida</h3>
+  <div class="tablewrap">
+    <table>
+      <tr>
+        <th>Dars vaqti</th>
+        <th>Fan / Mavzu</th>
+        <th>O'tgan vaqti</th>
+        <th>Holati</th>
+      </tr>
+      {% for r in daily_lesson_rows %}
+      <tr {% if r.status == "excused" %}class="row-excused"{% endif %}>
+        <td>{{ r.time_range }}</td>
+        <td>
+          {% if r.subject %}{{ r.subject }}{% if r.topic %} — {% endif %}{% endif %}
+          {% if r.topic %}{{ r.topic }}{% elif not r.subject %}-{% endif %}
+        </td>
+        <td>{% if r.att %}<strong class="ok">{{ r.att.checked_at|time:"H:i:s" }}</strong>{% else %}-{% endif %}</td>
+        <td>
+          {% if r.status == "came" %}<span class="ok">{{ r.status_label }}</span>
+          {% elif r.status == "excused" %}<strong class="txt-excused">{{ r.status_label }}</strong>
+          {% elif r.status == "wrong_room" %}<strong class="txt-excused">{{ r.wrong_room.seen_room }} xonada ({{ r.wrong_room.seen_at|time:"H:i" }})</strong>
+          {% else %}<span class="bad">{{ r.status_label }}</span>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+  {% elif daily_att %}
   <h3>Davomat qaydlar</h3>
   <div class="tablewrap">
     <table>
@@ -198,7 +224,7 @@
 <div class="stats-grid">
   <div class="panel stat-card">
     <div class="stat-num">{{ week_total_days }}</div>
-    <div class="muted">Dars kuni</div>
+    <div class="muted">Dars (para)</div>
   </div>
   <div class="panel stat-card">
     <div class="stat-num stat-came">{{ week_came_count }}</div>
@@ -223,6 +249,7 @@
     <tr>
       <th>Sana</th>
       <th>Kun</th>
+      <th>Dars vaqti</th>
       <th>Holat</th>
       <th>O'tgan vaqti</th>
       <th>Dars mavzusi</th>
@@ -235,6 +262,7 @@
         </a>
       </td>
       <td>{{ r.weekday }}</td>
+      <td>{{ r.time_range|default:"-" }}</td>
       <td>
         {% if r.status == "came" %}<span class="ok">{{ r.status_label }}</span>
         {% elif r.status == "excused" %}<strong class="txt-excused">{{ r.status_label }}</strong>
@@ -254,11 +282,11 @@
 <div class="stats-grid">
   <div class="panel stat-card">
     <div class="stat-num">{{ sem_total_days }}</div>
-    <div class="muted">Jami dars kuni</div>
+    <div class="muted">Jami dars (para)</div>
   </div>
   <div class="panel stat-card">
     <div class="stat-num stat-came">{{ sem_came_days }}</div>
-    <div class="muted">Kelgan kun ({{ sem_lessons_attended }} para)</div>
+    <div class="muted">Kelgan ({{ sem_lessons_attended }} para)</div>
   </div>
   <div class="panel stat-card">
     <div class="stat-num stat-excused">{{ sem_exc_days }}</div>
@@ -286,6 +314,7 @@
     <tr>
       <th>Sana</th>
       <th>Kun</th>
+      <th>Dars vaqti</th>
       <th>Holat</th>
       <th>O'tgan vaqti</th>
       <th>Dars mavzusi</th>
@@ -295,6 +324,7 @@
     <tr {% if r.status == "excused" %}class="row-excused"{% endif %}>
       <td><a href="?date={{ r.date|date:'Y-m-d' }}{% if semester_val %}&semester={{ semester_val }}{% endif %}">{{ r.date|date:"d.m.Y" }}</a></td>
       <td>{{ r.weekday }}</td>
+      <td>{{ r.time_range|default:"-" }}</td>
       <td>
         {% if r.status == "came" %}<span class="ok">{{ r.status_label }}</span>
         {% elif r.status == "excused" %}<strong class="txt-excused">{{ r.status_label }}</strong>

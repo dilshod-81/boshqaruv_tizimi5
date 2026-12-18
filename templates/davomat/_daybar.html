@@ -1,6 +1,7 @@
-{# kun, guruh va semestr tanlash paneli: present / absent / board sahifalarida ishlatiladi #}
+{# kun, guruh, dars va semestr tanlash paneli: present / absent / board sahifalarida ishlatiladi #}
 {% with d=day|date:'Y-m-d' %}
-{% querystring date=d group=group_id semester=semester_val as qs %}
+{% querystring date=d group=group_id lesson=lesson_id semester=semester_val as qs %}
+{% querystring date=d group=group_id semester=semester_val as qs_group %}
 <form method="get" class="daybar-form">
   <label for="d-date">Sana</label>
   <input id="d-date" type="date" name="date" value="{{ d }}">
@@ -12,6 +13,18 @@
     <option value="{{ g.id }}" {% if g.id == group_id %}selected{% endif %}>{{ g.name }}</option>
     {% endfor %}
   </select>
+
+  {% if lessons %}
+  <label for="d-lesson">Dars</label>
+  <select id="d-lesson" name="lesson">
+    <option value="">Barchasi</option>
+    {% for l in lessons %}
+    <option value="{{ l.id }}" {% if l.id == lesson_id %}selected{% endif %}>
+      {{ l.group.name }}{% if l.start_time %} · {{ l.start_time|time:"H:i" }}–{{ l.end_time|time:"H:i" }}{% endif %}{% if l.schedule and l.schedule.subject %} ({{ l.schedule.subject }}){% elif l.topic %} ({{ l.topic }}){% endif %}
+    </option>
+    {% endfor %}
+  </select>
+  {% endif %}
 
   <label for="d-sem">Semestr</label>
   <select id="d-sem" name="semester">
@@ -30,10 +43,10 @@
   <a href="{% url 'daily_pdf' %}{{ qs }}" class="daybtn">
     Kunlik PDF
   </a>
-  <a href="{% url 'weekly_pdf' %}{{ qs }}" class="daybtn">
+  <a href="{% url 'weekly_pdf' %}{{ qs_group }}" class="daybtn">
     Haftalik PDF
   </a>
-  <a href="{% url 'semester_pdf' %}{{ qs }}" class="daybtn">
+  <a href="{% url 'semester_pdf' %}{{ qs_group }}" class="daybtn">
     Semestr PDF
   </a>
 </form>

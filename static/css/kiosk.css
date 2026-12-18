@@ -78,6 +78,18 @@ h1 { margin: 0; font-size: 1.55rem; }
   position: relative; width: 100%; border-radius: 12px; overflow: hidden;
   background: #000; border: 2px solid #334155;
 }
+.cam-stage.setup {
+  min-height: 220px; background: #0b1222; border-style: dashed;
+}
+.cam-setup-overlay {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 10px; padding: 16px;
+  text-align: center; background: rgba(15, 23, 42, .88);
+}
+.cam-setup-overlay[hidden] { display: none; }
+.cam-setup-text { color: #cbd5e1; font-size: .92rem; max-width: 280px; }
+.cam-open-btn { background: #2563eb; border-color: #3b82f6; color: #fff; font-weight: 600; }
+.cam-card-head .cam-field-missing { border-color: #f59e0b; box-shadow: 0 0 0 2px rgba(245, 158, 11, .25); }
 .cam-stage.ok { border-color: #22c55e; }
 .cam-stage.err { border-color: #ef4444; }
 .cam-stage.warn { border-color: #f59e0b; }

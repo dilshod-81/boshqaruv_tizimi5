@@ -106,31 +106,38 @@
   {% endif %}
 </div>
 
-{# ---- guruhlar xulosasi ---- #}
+{# ---- guruhlar va darslar xulosasi (ketma-ket darslar alohida) ---- #}
 {% if group_rows %}
 <div class="panel tablewrap mb-16">
-<table>
-<tr>
-  <th>Guruh</th>
-  {% if show_teachers %}<th>Ustoz</th>{% endif %}
-  <th>Jami</th>
-  <th>O'tgan</th>
-  <th>O'tmagan</th>
-  <th>Sababli</th>
-  <th>Dars</th>
-</tr>
-{% for r in group_rows %}
-<tr>
-  <td>{{ r.group.name }}</td>
-  {% if show_teachers %}<td>{{ r.teacher.full_name|default:"-" }}</td>{% endif %}
-  <td>{{ r.total }}</td>
-  <td>{{ r.came }}</td>
-  <td>{{ r.absent }}</td>
-  <td>{{ r.excused }}</td>
-  <td>{% if r.held %}<span class="ok">O'tgan</span>{% else %}<span class="muted">O'tmagan</span>{% endif %}</td>
-</tr>
-{% endfor %}
-</table>
+  <table>
+    <tr>
+      <th>Guruh</th>
+      <th>Dars vaqti</th>
+      {% if show_teachers %}<th>Ustoz</th>{% endif %}
+      <th>Fan / Mavzu</th>
+      <th>Jami</th>
+      <th>O'tgan</th>
+      <th>O'tmagan</th>
+      <th>Sababli</th>
+      <th>Dars</th>
+    </tr>
+    {% for r in group_rows %}
+    <tr>
+      <td>{{ r.group.name }}</td>
+      <td>{{ r.time_range|default:"-" }}</td>
+      {% if show_teachers %}<td>{{ r.teacher.full_name|default:"-" }}</td>{% endif %}
+      <td>
+        {% if r.subject %}{{ r.subject }}{% if r.tur %} ({{ r.tur }}){% endif %}{% if r.topics %} — {% endif %}{% endif %}
+        {% for t in r.topics %}{{ t }}{% if not forloop.last %}, {% endif %}{% empty %}{% if not r.subject %}-{% endif %}{% endfor %}
+      </td>
+      <td>{{ r.total }}</td>
+      <td>{{ r.came }}</td>
+      <td>{{ r.absent }}</td>
+      <td>{{ r.excused }}</td>
+      <td>{% if r.held %}<span class="ok">O'tgan</span>{% else %}<span class="muted">O'tmagan</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
 </div>
 {% endif %}
 
