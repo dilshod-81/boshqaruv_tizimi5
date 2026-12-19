@@ -1,1 +1,14 @@
 ngrok http 8000
+https://demeaning-activator-bobsled.ngrok-free.dev/
+https://targeted-sen-voluntary-terrorism.trycloudflare.com/
+
+
+https://davomat-kamera.shares.zrok.io
+https://is.gd/davomat_kamera
+
+
+.\start_zrok.ps1
+
+py manage.py runserver --local
+
+https://api-v2.zrok.io/
