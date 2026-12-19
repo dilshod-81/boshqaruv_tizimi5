@@ -31,6 +31,8 @@ if not SECRET_KEY:
 _env_hosts = [h.strip() for h in os.environ.get('DJANGO_ALLOWED_HOSTS', '').split(',') if h.strip()]
 ALLOWED_HOSTS = _env_hosts or [
     'demeaning-activator-bobsled.ngrok-free.dev',
+    '.share.zrok.io',
+    '.shares.zrok.io',
     '127.0.0.1',
     'localhost',
 ]
@@ -38,6 +40,8 @@ ALLOWED_HOSTS = _env_hosts or [
 _env_origins = [o.strip() for o in os.environ.get('DJANGO_CSRF_TRUSTED_ORIGINS', '').split(',') if o.strip()]
 CSRF_TRUSTED_ORIGINS = _env_origins or [
     'https://demeaning-activator-bobsled.ngrok-free.dev',
+    'https://*.share.zrok.io',
+    'https://*.shares.zrok.io',
 ]
 
 TRUST_PROXY_HEADERS = os.environ.get('TRUST_PROXY_HEADERS', '0') == '1'
