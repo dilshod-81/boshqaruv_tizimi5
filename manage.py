@@ -14,18 +14,38 @@ ZROK_FALLBACK_PATHS = (
     BASE_DIR / "zrok2.exe",
     BASE_DIR / "zrok.exe",
     Path(r"C:\Users\Fenix_Systems\Documents\SIRTQI\online_test\zrok2.exe"),
+    BASE_DIR / "zrok2",
+    BASE_DIR / "zrok",
+    Path.home() / ".local" / "bin" / "zrok2",
+    Path("/usr/local/bin/zrok2"),
+    Path("/usr/bin/zrok2"),
 )
 
 
 def _ensure_project_venv():
-    """Re-run with .venv_win Python when invoked from global Python on Windows."""
-    venv_python = BASE_DIR / ".venv_win" / "Scripts" / "python.exe"
-    if not venv_python.exists():
-        return
-    if Path(sys.executable).resolve() == venv_python.resolve():
-        return
-    result = subprocess.run([str(venv_python), str(Path(__file__).resolve()), *sys.argv[1:]])
-    sys.exit(result.returncode)
+    """Re-run with the project virtualenv Python when invoked from global Python."""
+    if os.name == "nt":
+        candidates = (
+            (BASE_DIR / ".venv_win", BASE_DIR / ".venv_win" / "Scripts" / "python.exe"),
+            (BASE_DIR / ".venv", BASE_DIR / ".venv" / "Scripts" / "python.exe"),
+            (BASE_DIR / "venv", BASE_DIR / "venv" / "Scripts" / "python.exe"),
+        )
+    else:
+        candidates = (
+            (BASE_DIR / ".venv", BASE_DIR / ".venv" / "bin" / "python"),
+            (BASE_DIR / ".venv", BASE_DIR / ".venv" / "bin" / "python3"),
+            (BASE_DIR / "venv", BASE_DIR / "venv" / "bin" / "python"),
+            (BASE_DIR / "venv", BASE_DIR / "venv" / "bin" / "python3"),
+        )
+
+    for venv_dir, venv_python in candidates:
+        if not venv_python.exists():
+            continue
+        # Compare sys.prefix rather than sys.executable so Linux venv symlinks match properly.
+        if Path(sys.prefix).resolve() == venv_dir.resolve():
+            return
+        result = subprocess.run([str(venv_python), str(Path(__file__).resolve()), *sys.argv[1:]])
+        sys.exit(result.returncode)
 
 
 def _find_zrok_binary():
