@@ -7,6 +7,7 @@ urlpatterns = [
     path("", views.KioskView.as_view(), name="kiosk"),
     path("checkin/", views.CheckinView.as_view(), name="checkin"),
     path("kiosk/presence/", views.KioskPresenceView.as_view(), name="kiosk_presence"),
+    path("kiosk/config/", views.KioskConfigView.as_view(), name="kiosk_config"),
 
     # ustoz/admin uchun video davomat (kamera + video fayl)
     path("video-attendance/", views.VideoAttendanceView.as_view(), name="video_attendance"),
@@ -18,6 +19,10 @@ urlpatterns = [
     path("enroll/teacher/<int:teacher_id>/", views.TeacherEnrollPageView.as_view(), name="enroll_teacher"),
     path("enroll/teacher/<int:teacher_id>/save/", views.SaveTeacherFaceView.as_view(), name="save_teacher_face"),
     path("face-login/", views.FaceLoginPageView.as_view(), name="face_login"),
+
+    # dars jadvali (hamma uchun ochiq, guruhlar va o'qituvchilar)
+    path("timetable/", views.TimetableView.as_view(), name="timetable"),
+    path("timetable/pdf/", views.TimetablePdfView.as_view(), name="timetable_pdf"),
 
     # ustoz profili va dars mavzulari
     path("profile/", views.TeacherProfileView.as_view(), name="profile"),

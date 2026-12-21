@@ -1,10 +1,15 @@
 // Ustoz/admin uchun video davomat (bir nechta jonli kamera + video fayl tahlili)
 (async () => {
   const MODEL_URL = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/model/";
-  const PROCESS_URL = document.getElementById("vcfg").dataset.processUrl;
+  const vcfg = document.getElementById("vcfg").dataset;
+  const PROCESS_URL = vcfg.processUrl;
+  const CONFIG_URL = vcfg.configUrl || "";
+  const IS_ADMIN = vcfg.isAdmin === "1";
   const csrf = window.DavomatLiveness.getCsrfToken();
 
   const groupSelect = document.getElementById("groupSelect");
+  const roomSelect = document.getElementById("roomSelect");
+  const kioskRoomHint = document.getElementById("kioskRoomHint");
   const modeCamBtn = document.getElementById("modeCamBtn");
   const modeFileBtn = document.getElementById("modeFileBtn");
   const strictWrap = document.getElementById("strictWrap");
@@ -19,7 +24,7 @@
 
   const filePanel = document.getElementById("filePanel");
   const videoFileInput = document.getElementById("videoFileInput");
-  const fileRoomInput = document.getElementById("fileRoomInput");
+  const fileRoomSelect = document.getElementById("fileRoomSelect");
   const scanVideoBtn = document.getElementById("scanVideoBtn");
   const fileStatus = document.getElementById("fileStatus");
   const fileVideo = document.getElementById("fileVideo");
@@ -122,6 +127,32 @@
     }
   }
 
+  async function saveKioskConfig(room, camName) {
+    if (!IS_ADMIN || !CONFIG_URL) return;
+    try {
+      const res = await fetch(CONFIG_URL, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
+        body: JSON.stringify({ active_room: room || "", camera_name: camName || "" }),
+      });
+      if (res.ok && kioskRoomHint) {
+        const data = await res.json();
+        kioskRoomHint.textContent = data.active_room
+          ? `Kiosk faol xonasi: ${data.active_room}`
+          : "";
+      }
+    } catch (e) {}
+  }
+
+  function selectedSlotCamLabel(slot) {
+    if (slot && slot.select && slot.select.selectedOptions && slot.select.selectedOptions[0]) {
+      const txt = slot.select.selectedOptions[0].textContent || "";
+      if (txt && txt !== "Kamera topilmadi") return txt;
+    }
+    return slot ? slot.title : "";
+  }
+
   modeCamBtn.addEventListener("click", () => {
     camPanel.hidden = false;
     filePanel.hidden = true;
@@ -153,6 +184,7 @@
   }
 
   function populateSelect(slot, cams) {
+    if (!slot.select) return;
     const activeTrack = slot.video.srcObject && slot.video.srcObject.getVideoTracks()[0];
     const activeId = activeTrack && activeTrack.getSettings ? activeTrack.getSettings().deviceId : "";
     slot.select.innerHTML = "";
@@ -172,10 +204,31 @@
     });
   }
 
+  function buildRoomOptionsHtml(selectedRoom) {
+    const rooms = roomSelect
+      ? Array.from(roomSelect.options).map((o) => o.value).filter(Boolean)
+      : [];
+    let html = `<option value="">Xona...</option>`;
+    for (const rm of rooms) {
+      const sel = selectedRoom && rm === selectedRoom ? " selected" : "";
+      html += `<option value="${esc(rm)}"${sel}>${esc(rm)}</option>`;
+    }
+    return html;
+  }
+
+  function getSlotRoom(slot) {
+    if (!IS_ADMIN) return "";
+    if (slot && slot.roomSelect && slot.roomSelect.value.trim()) {
+      return slot.roomSelect.value.trim();
+    }
+    return roomSelect ? roomSelect.value.trim() : "";
+  }
+
   async function startSlotStream(slot, deviceId) {
     if (slot.video.srcObject) {
       slot.video.srcObject.getTracks().forEach((t) => t.stop());
       slot.video.srcObject = null;
+      await sleep(150);
     }
     const isGpu = window.DavomatLiveness.getBackend() === "webgl";
     const videoCfg = isGpu
@@ -195,7 +248,7 @@
     startCamBtn.disabled = camRunning;
     stopCamBtn.disabled = !camRunning;
     slots.forEach((s) => {
-      s.removeBtn.hidden = slots.length <= 1;
+      if (s.removeBtn) s.removeBtn.hidden = !IS_ADMIN || slots.length <= 1;
     });
   }
 
@@ -212,32 +265,47 @@
   }
 
   async function addCameraSlot(deviceId) {
+    if (!IS_ADMIN && slots.length >= 1) return;
     await ensureModels(camStatus);
     slotSeq++;
-    const title = `Kamera ${slotSeq}`;
+    const title = IS_ADMIN ? `Kamera ${slotSeq}` : "Kamera";
+    const defaultRoom = IS_ADMIN && roomSelect ? roomSelect.value : "";
     const card = document.createElement("div");
     card.className = "v-cam-card";
-    card.innerHTML =
-      `<div class="v-cam-head">` +
-        `<strong>${esc(title)}</strong>` +
-        `<select aria-label="${esc(title)}"></select>` +
-        `<input type="text" class="v-cam-room" list="roomOptions" placeholder="Xona" maxlength="50" autocomplete="off" spellcheck="false" aria-label="${esc(title)} xonasi">` +
-        `<label><input type="checkbox" checked> Oynali</label>` +
-        `<button type="button" class="btn danger btn-sm" hidden>×</button>` +
-      `</div>` +
-      `<div class="v-stage">` +
-        `<video autoplay muted playsinline class="v-video mirrored"></video>` +
-        `<canvas class="v-overlay"></canvas>` +
-      `</div>` +
-      `<div class="muted v-cam-msg">Ulanmoqda...</div>`;
+    if (IS_ADMIN) {
+      card.innerHTML =
+        `<div class="v-cam-head">` +
+          `<strong>${esc(title)}</strong>` +
+          `<select class="v-cam-device" aria-label="${esc(title)}"></select>` +
+          `<select class="v-cam-room" aria-label="${esc(title)} xonasi">${buildRoomOptionsHtml(defaultRoom)}</select>` +
+          `<label><input type="checkbox" checked> Oynali</label>` +
+          `<button type="button" class="btn danger btn-sm" hidden>×</button>` +
+        `</div>` +
+        `<div class="v-stage">` +
+          `<video autoplay muted playsinline class="v-video mirrored"></video>` +
+          `<canvas class="v-overlay"></canvas>` +
+        `</div>` +
+        `<div class="muted v-cam-msg">Ulanmoqda...</div>`;
+    } else {
+      card.innerHTML =
+        `<div class="v-cam-head">` +
+          `<strong>${esc(title)}</strong>` +
+          `<label><input type="checkbox" checked> Oynali</label>` +
+        `</div>` +
+        `<div class="v-stage">` +
+          `<video autoplay muted playsinline class="v-video mirrored"></video>` +
+          `<canvas class="v-overlay"></canvas>` +
+        `</div>` +
+        `<div class="muted v-cam-msg">Ulanmoqda...</div>`;
+    }
     vCamGrid.appendChild(card);
 
     const slot = {
       id: slotSeq,
       title,
       card,
-      select: card.querySelector("select"),
-      roomInput: card.querySelector(".v-cam-room"),
+      select: card.querySelector(".v-cam-device"),
+      roomSelect: card.querySelector(".v-cam-room"),
       mirrorCheck: card.querySelector("input[type=checkbox]"),
       removeBtn: card.querySelector("button"),
       video: card.querySelector("video"),
@@ -250,7 +318,7 @@
         strict: strictCheck.checked,
         retryMs: 2000,
         sharedRecentStudents,
-        cameraKey: title,
+        cameraKey: `${title}|${defaultRoom}`,
       }),
     };
 
@@ -258,24 +326,43 @@
       slot.video.classList.toggle("mirrored", slot.mirrorCheck.checked);
     });
 
-    slot.select.addEventListener("change", async () => {
-      try {
-        await startSlotStream(slot, slot.select.value);
-        slot.tracker.reset(false);
-      } catch (e) {
-        slot.miniMsg.textContent = "Kamera almashmadi: " + e.message;
-      }
-    });
+    if (slot.select) {
+      slot.select.addEventListener("change", async () => {
+        try {
+          await startSlotStream(slot, slot.select.value);
+          slot.tracker.reset(false);
+          const chosenRoom = getSlotRoom(slot);
+          if (chosenRoom) saveKioskConfig(chosenRoom, selectedSlotCamLabel(slot));
+        } catch (e) {
+          slot.miniMsg.textContent = "Kamera almashmadi: " + e.message;
+        }
+      });
+    }
 
-    slot.removeBtn.addEventListener("click", () => {
-      slot.active = false;
-      if (slot.video.srcObject) slot.video.srcObject.getTracks().forEach((t) => t.stop());
-      const idx = slots.indexOf(slot);
-      if (idx >= 0) slots.splice(idx, 1);
-      card.remove();
-      if (!slots.length) camRunning = false;
-      updateButtons();
-    });
+    if (slot.roomSelect) {
+      slot.roomSelect.addEventListener("change", () => {
+        const chosenRoom = getSlotRoom(slot);
+        slot.tracker.setCameraKey(`${slot.title}|${chosenRoom}`);
+        slot.tracker.reset(false);
+        slot.lastMsg = chosenRoom ? `${chosenRoom} xonasi` : "";
+        slot.miniMsg.textContent = chosenRoom
+          ? `${chosenRoom} xonasi kuzatilmoqda...`
+          : "Kuzatilmoqda...";
+        saveKioskConfig(chosenRoom, selectedSlotCamLabel(slot));
+      });
+    }
+
+    if (slot.removeBtn) {
+      slot.removeBtn.addEventListener("click", () => {
+        slot.active = false;
+        if (slot.video.srcObject) slot.video.srcObject.getTracks().forEach((t) => t.stop());
+        const idx = slots.indexOf(slot);
+        if (idx >= 0) slots.splice(idx, 1);
+        card.remove();
+        if (!slots.length) camRunning = false;
+        updateButtons();
+      });
+    }
 
     slots.push(slot);
     updateButtons();
@@ -291,7 +378,9 @@
         }
       }
       populateSelect(slot, cams);
-      slot.miniMsg.textContent = "Kuzatilmoqda...";
+      const chosenRoom = getSlotRoom(slot);
+      slot.miniMsg.textContent = chosenRoom ? `${chosenRoom} xonasi kuzatilmoqda...` : "Kuzatilmoqda...";
+      if (chosenRoom) saveKioskConfig(chosenRoom, selectedSlotCamLabel(slot));
     } catch (e) {
       slot.miniMsg.textContent = "Xato: " + e.message;
     }
@@ -322,7 +411,8 @@
       : "Yuzlar kutilmoqda..." + (slot.lastMsg ? ` · ${slot.lastMsg}` : "");
 
     if (slot.sending) return elapsed;
-    const camRoom = slot.roomInput.value.trim();
+    const camRoom = getSlotRoom(slot);
+    const camLabel = camRoom ? `${slot.title} · ${camRoom}` : slot.title;
     slot.tracker.setCameraKey(`${slot.title}|${camRoom}`);
     const batch = slot.tracker.getPendingBatch(35);
     const sightings = slot.tracker.consumeSightings(15);
@@ -352,7 +442,7 @@
         const results = resp.results || [];
         slot.tracker.applyResults(results);
         slot.tracker.drawOverlay(slot.overlay, slot.video, mirror);
-        results.forEach((r) => appendResultRow(r, slot.title));
+        results.forEach((r) => appendResultRow(r, camLabel));
         const liveResults = results.filter((r) => !r.sight_only);
         if (liveResults.length) {
           const first = liveResults[0];
@@ -390,16 +480,44 @@
     }
   }
 
+  if (roomSelect) {
+    roomSelect.addEventListener("change", () => {
+      const val = roomSelect.value;
+      if (fileRoomSelect) fileRoomSelect.value = val;
+      let camLabel = "";
+      slots.forEach((s) => {
+        if (!s.roomSelect) return;
+        if (slots.length === 1 || !s.roomSelect.value) {
+          s.roomSelect.value = val;
+          s.tracker.setCameraKey(`${s.title}|${val}`);
+          s.tracker.reset(false);
+          s.lastMsg = val ? `${val} xonasi` : "";
+          s.miniMsg.textContent = val ? `${val} xonasi kuzatilmoqda...` : "Kuzatilmoqda...";
+          camLabel = selectedSlotCamLabel(s);
+        }
+      });
+      saveKioskConfig(val, camLabel);
+    });
+  }
+
+  if (fileRoomSelect) {
+    fileRoomSelect.addEventListener("change", () => {
+      saveKioskConfig(fileRoomSelect.value, "Video fayl");
+    });
+  }
+
   startCamBtn.addEventListener("click", () => {
     if (!camRunning) addCameraSlot(null);
   });
 
-  addCamBtn.addEventListener("click", async () => {
-    const cams = await listCameras();
-    const usedIds = new Set(slots.map((s) => s.select.value).filter(Boolean));
-    const nextCam = cams.find((c) => !usedIds.has(c.deviceId));
-    await addCameraSlot(nextCam ? nextCam.deviceId : null);
-  });
+  if (IS_ADMIN && addCamBtn) {
+    addCamBtn.addEventListener("click", async () => {
+      const cams = await listCameras();
+      const usedIds = new Set(slots.map((s) => s.select && s.select.value).filter(Boolean));
+      const nextCam = cams.find((c) => !usedIds.has(c.deviceId));
+      await addCameraSlot(nextCam ? nextCam.deviceId : null);
+    });
+  }
 
   stopCamBtn.addEventListener("click", stopAllCameras);
 
@@ -511,20 +629,24 @@
       }));
 
       const totals = { marked_new: 0, already: 0, wrong_room: 0, unknown: 0, failed: 0 };
+      const videoRoom = IS_ADMIN
+        ? ((fileRoomSelect && fileRoomSelect.value) || (roomSelect && roomSelect.value) || "").trim()
+        : "";
+      const videoLabel = videoRoom ? `Video fayl · ${videoRoom}` : "Video fayl";
       for (let i = 0; i < items.length; i += 100) {
         const chunk = items.slice(i, i + 100);
         const resp = await postBatch({
           source: "video_file",
           group_id: groupSelect.value,
           camera_name: "Video fayl",
-          camera_room: fileRoomInput ? fileRoomInput.value.trim() : "",
+          camera_room: videoRoom,
           items: chunk,
         });
         if (!resp || !resp.ok) {
           fileStatus.textContent = (resp && resp.error) || "Server xatosi";
           return;
         }
-        (resp.results || []).forEach((r) => appendResultRow(r, "Video fayl"));
+        (resp.results || []).forEach((r) => appendResultRow(r, videoLabel));
         if (resp.summary) {
           totals.marked_new += resp.summary.marked_new || 0;
           totals.already += resp.summary.already || 0;

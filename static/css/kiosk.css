@@ -49,6 +49,7 @@ h1 { margin: 0; font-size: 1.55rem; }
 .cam-card-head {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: .85rem;
 }
+.cam-card-head.cam-single .cam-card-title { margin-right: auto; }
 .cam-card-title { font-weight: 700; color: #cbd5e1; white-space: nowrap; flex-shrink: 0; }
 .cam-card-head select {
   flex: 1 1 110px; width: 0; min-width: 0; max-width: 100%; padding: 4px 8px; border-radius: 7px;
@@ -58,6 +59,9 @@ h1 { margin: 0; font-size: 1.55rem; }
 .cam-card-head .cam-room {
   width: 84px; flex: 0 0 84px; padding: 4px 8px; border-radius: 7px;
   border: 1px solid #334155; background: #0f172a; color: #e5e7eb; font: inherit; font-size: .84rem;
+}
+.cam-card-head .cam-room::-webkit-search-cancel-button {
+  -webkit-appearance: none; appearance: none;
 }
 .cam-card-head .cam-role {
   flex: 0 0 auto; width: auto; max-width: 112px;

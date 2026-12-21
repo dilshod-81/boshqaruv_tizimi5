@@ -1411,3 +1411,303 @@ class VideoCheckinTests(TestCase):
         self.assertEqual(r_s1.context["sem_total_days"], 2)
         self.assertEqual(r_s1.context["sem_came_days"], 2)
         self.assertEqual(r_s1.context["sem_pct"], 100)
+
+    def test_kiosk_camera_and_room_controls_are_admin_only(self):
+        day = timezone.localdate()
+        sem = Semestr.objects.create(
+            name="Kiosk role test",
+            start_date=day - timedelta(days=5),
+            end_date=day + timedelta(days=5),
+            is_active=True,
+        )
+        DarsJadvali.objects.create(
+            semester=sem,
+            group=self.g1,
+            teacher=self.t1,
+            weekday=day.weekday(),
+            start_time=time(9, 0),
+            end_time=time(10, 20),
+            room="G-5",
+        )
+
+        # 1. Talaba (anonim) online link orqali kirganda faqat bitta kamera ochiladi, kamera/xona/qattiq himoya yo'q
+        r_student = self.client.get(reverse("kiosk"))
+        self.assertEqual(r_student.status_code, 200)
+        self.assertFalse(r_student.context["is_admin"])
+        self.assertEqual(r_student.context["rooms"], [])
+        self.assertNotContains(r_student, 'id="addCamBtn"')
+        self.assertNotContains(r_student, 'id="strictToggle"')
+        self.assertNotContains(r_student, "Qattiq himoya")
+        self.assertNotContains(r_student, 'id="roomOptions"')
+        self.assertContains(r_student, 'data-is-admin="0"')
+        self.assertContains(r_student, 'data-presence-url=""')
+
+        # 2. Oddiy ustoz ham admin emas
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        r_teacher = self.client.get(reverse("kiosk"))
+        self.assertEqual(r_teacher.status_code, 200)
+        self.assertFalse(r_teacher.context["is_admin"])
+        self.assertNotContains(r_teacher, 'id="addCamBtn"')
+        self.assertNotContains(r_teacher, 'id="strictToggle"')
+        self.assertNotContains(r_teacher, 'id="roomOptions"')
+        self.assertContains(r_teacher, 'data-is-admin="0"')
+
+        # 3. Admin (is_staff) kirganda kamera, qattiq himoya va xona tanlash ko'rinadi
+        User.objects.create_user("admin_kiosk", password="Kuchli-Parol-2026", is_staff=True)
+        self.client.login(username="admin_kiosk", password="Kuchli-Parol-2026")
+        r_admin = self.client.get(reverse("kiosk"))
+        self.assertEqual(r_admin.status_code, 200)
+        self.assertTrue(r_admin.context["is_admin"])
+        self.assertEqual(r_admin.context["rooms"], ["G-5"])
+        self.assertContains(r_admin, 'id="addCamBtn"')
+        self.assertContains(r_admin, 'id="strictToggle"')
+        self.assertContains(r_admin, 'id="roomOptions"')
+        self.assertContains(r_admin, 'value="G-5"')
+        self.assertContains(r_admin, 'data-is-admin="1"')
+        self.assertContains(r_admin, f'data-presence-url="{reverse("kiosk_presence")}"')
+
+    def test_video_attendance_room_selection_and_room_scoped_checkin(self):
+        from .models import StudentPresence
+
+        day = timezone.localdate()
+        sem = Semestr.objects.create(
+            name="Video room test",
+            start_date=day - timedelta(days=5),
+            end_date=day + timedelta(days=5),
+            is_active=True,
+        )
+        DarsJadvali.objects.create(
+            semester=sem,
+            group=self.g1,
+            teacher=self.t1,
+            weekday=day.weekday(),
+            start_time=time(0, 0),
+            end_time=time(23, 59, 59),
+            room="G-5",
+        )
+        DarsJadvali.objects.create(
+            semester=sem,
+            group=self.g2,
+            teacher=self.t2,
+            weekday=day.weekday(),
+            start_time=time(0, 0),
+            end_time=time(23, 59, 59),
+            room="G-6",
+        )
+
+        # Oddiy ustozga kamera/xona tanlash ko'rinmaydi
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        r_teacher = self.client.get(reverse("video_attendance"))
+        self.assertEqual(r_teacher.status_code, 200)
+        self.assertFalse(r_teacher.context["is_admin"])
+        self.assertNotContains(r_teacher, 'id="roomSelect"')
+        self.assertNotContains(r_teacher, 'id="addCamBtn"')
+        self.assertContains(r_teacher, 'data-is-admin="0"')
+
+        # Admin kirganda Xona ro'yxati va + Kamera qo'shish ko'rinadi
+        User.objects.create_user("admin_video", password="Kuchli-Parol-2026", is_staff=True)
+        self.client.login(username="admin_video", password="Kuchli-Parol-2026")
+        r_admin = self.client.get(reverse("video_attendance"))
+        self.assertEqual(r_admin.status_code, 200)
+        self.assertTrue(r_admin.context["is_admin"])
+        self.assertEqual(r_admin.context["rooms"], ["G-5", "G-6"])
+        self.assertContains(r_admin, 'id="roomSelect"')
+        self.assertContains(r_admin, 'id="fileRoomSelect"')
+        self.assertContains(r_admin, 'id="addCamBtn"')
+        self.assertContains(r_admin, 'data-is-admin="1"')
+
+        # Admin Kamera 1 uchun G-5 xonasini tanlaganda:
+        # s1 (darsi G-5 da) -> G-5 ga davomat qilinadi; s3 (darsi G-6 da) -> wrong_room bo'ladi
+        resp = self._post_json(
+            reverse("video_attendance_process"),
+            {
+                "source": "camera",
+                "camera_name": "Kamera 1",
+                "camera_room": "G-5",
+                "items": [
+                    {"track_id": 1, "descriptor": _desc(0.0), "liveness": LIVE_LIVENESS},
+                    {"track_id": 2, "descriptor": _desc(2.0), "liveness": LIVE_LIVENESS},
+                ],
+            },
+        ).json()
+        self.assertTrue(resp["ok"])
+        self.assertTrue(resp["results"][0]["ok"])
+        self.assertEqual(resp["results"][0]["room"], "G-5")
+        self.assertTrue(resp["results"][1]["wrong_room"])
+        self.assertEqual(resp["results"][1]["expected_room"], "G-6")
+        self.assertEqual(resp["results"][1]["seen_room"], "G-5")
+        self.assertTrue(Attendance.objects.filter(student=self.s1).exists())
+        self.assertFalse(Attendance.objects.filter(student=self.s3).exists())
+        self.assertEqual(CameraSighting.objects.filter(student=self.s1, room="G-5").count(), 1)
+        self.assertEqual(StudentPresence.objects.filter(student=self.s1, room="G-5").count(), 1)
+
+    def test_admin_selected_kiosk_room_applies_to_student_link_checkin(self):
+        from .models import KioskConfig, StudentPresence
+
+        day = timezone.localdate()
+        sem = Semestr.objects.create(
+            name="Kiosk config test",
+            start_date=day - timedelta(days=5),
+            end_date=day + timedelta(days=5),
+            is_active=True,
+        )
+        DarsJadvali.objects.create(
+            semester=sem,
+            group=self.g1,
+            teacher=self.t1,
+            weekday=day.weekday(),
+            start_time=time(0, 0),
+            end_time=time(23, 59, 59),
+            room="G-5",
+        )
+        DarsJadvali.objects.create(
+            semester=sem,
+            group=self.g2,
+            teacher=self.t2,
+            weekday=day.weekday(),
+            start_time=time(0, 0),
+            end_time=time(23, 59, 59),
+            room="G-6",
+        )
+
+        # Anonim yoki oddiy ustoz kiosk sozlamasini o'zgartira olmaydi
+        r_anon = self._post_json(reverse("kiosk_config"), {"active_room": "G-5"})
+        self.assertEqual(r_anon.status_code, 403)
+        self.client.login(username="ustoz1", password="Kuchli-Parol-2026")
+        r_teacher = self._post_json(reverse("kiosk_config"), {"active_room": "G-5"})
+        self.assertEqual(r_teacher.status_code, 403)
+
+        # Admin G-5 xonasini va kamerasini tanlaydi
+        User.objects.create_user("admin_cfg", password="Kuchli-Parol-2026", is_staff=True)
+        self.client.login(username="admin_cfg", password="Kuchli-Parol-2026")
+        r_set = self._post_json(
+            reverse("kiosk_config"),
+            {"active_room": "G-5", "camera_name": "USB Kamera"},
+        )
+        self.assertEqual(r_set.status_code, 200)
+        self.assertEqual(KioskConfig.get_active_room(), "G-5")
+
+        # Talaba anonim link (/) orqali kirib yuz ko'rsatganda (camera_room yubormaydi)
+        # s1 (darsi G-5 da) -> G-5 ga davomat qilinadi; s3 (darsi G-6 da) -> G-5 ga tushgani uchun wrong_room
+        self.client.logout()
+        r_kiosk = self.client.get(reverse("kiosk"))
+        self.assertEqual(r_kiosk.context["active_room"], "G-5")
+        self.assertContains(r_kiosk, "Faol xona: G-5")
+
+        r_chk = self._post_json(
+            reverse("checkin"),
+            {
+                "camera_name": "Kamera",
+                "camera_role": "classroom",
+                "items": [
+                    {"track_id": 1, "descriptor": _desc(0.0), "liveness": LIVE_LIVENESS},
+                    {"track_id": 2, "descriptor": _desc(2.0), "liveness": LIVE_LIVENESS},
+                ],
+            },
+        ).json()
+        self.assertTrue(r_chk["ok"])
+        self.assertTrue(r_chk["results"][0]["ok"])
+        self.assertTrue(r_chk["results"][1]["wrong_room"])
+        self.assertEqual(r_chk["results"][1]["seen_room"], "G-5")
+        self.assertEqual(
+            CameraSighting.objects.filter(student=self.s1, room="G-5", camera_name="USB Kamera").count(),
+            1,
+        )
+        self.assertEqual(StudentPresence.objects.filter(student=self.s1, room="G-5").count(), 1)
+
+        # Admin faol xonani tozalasa ("Barcha xonalar"), s3 ham o'z darsiga belgilana oladi
+        self.client.login(username="admin_cfg", password="Kuchli-Parol-2026")
+        r_clear = self._post_json(reverse("kiosk_config"), {"active_room": ""})
+        self.assertEqual(r_clear.status_code, 200)
+        self.assertEqual(KioskConfig.get_active_room(), "")
+
+        self.client.logout()
+        r_chk2 = self._post_json(
+            reverse("checkin"),
+            {"descriptor": _desc(2.0), "liveness": LIVE_LIVENESS},
+        ).json()
+        self.assertTrue(r_chk2["ok"])
+        self.assertTrue(Attendance.objects.filter(student=self.s3).exists())
+
+
+class TimetableTests(TestCase):
+    def setUp(self):
+        from datetime import date
+        u1 = User.objects.create_user("tt_ustoz1", password="Kuchli-Parol-2026")
+        self.t1 = Teacher.objects.create(user=u1, full_name="Nafisa Toshnazarova")
+        u2 = User.objects.create_user("tt_ustoz2", password="Kuchli-Parol-2026")
+        self.t2 = Teacher.objects.create(user=u2, full_name="Dilshod Xaydarov")
+
+        self.g1 = Guruh.objects.create(name="26-SPM-01", teacher=self.t1)
+        self.g2 = Guruh.objects.create(name="26-SPM-02", teacher=self.t2)
+
+        self.sem = Semestr.objects.create(
+            name="1-semestr",
+            start_date=date(2026, 9, 1),
+            end_date=date(2026, 12, 31),
+            is_active=True,
+        )
+
+        # Umumiy ma'ruza (o'qituvchi jadvalida bitta katakka birlashishi kerak)
+        DarsJadvali.objects.create(
+            semester=self.sem,
+            group=self.g1,
+            teacher=self.t1,
+            weekday=0,
+            start_time=time(11, 30),
+            end_time=time(12, 50),
+            subject="Oliy ta'limda innovatsiya",
+            room="room 1",
+            tur="maruza",
+        )
+        DarsJadvali.objects.create(
+            semester=self.sem,
+            group=self.g2,
+            teacher=self.t1,
+            weekday=0,
+            start_time=time(11, 30),
+            end_time=time(12, 50),
+            subject="Oliy ta'limda innovatsiya",
+            room="room 1",
+            tur="maruza",
+        )
+        # Qisman muddatli amaliy dars
+        DarsJadvali.objects.create(
+            semester=self.sem,
+            group=self.g1,
+            teacher=self.t2,
+            weekday=2,
+            start_time=time(15, 0),
+            end_time=time(16, 20),
+            valid_from=date(2026, 10, 15),
+            valid_until=date(2026, 12, 1),
+            subject="Yangi O'zbekiston strategiyasi",
+            room="201",
+            tur="amaliy",
+        )
+
+    def test_public_group_and_teacher_timetable_views(self):
+        r_grp = self.client.get(reverse("timetable"), {"tab": "groups", "group": self.g1.pk})
+        self.assertEqual(r_grp.status_code, 200)
+        self.assertContains(r_grp, "26-SPM-01")
+        self.assertContains(r_grp, "(M) OLIY TA&#x27;LIMDA INNOVATSIYA")
+        self.assertContains(r_grp, "NAFISA TOSHNAZAROVA")
+        self.assertContains(r_grp, "15.10–01.12")
+        self.assertNotContains(r_grp, 'style="')
+
+        r_tch = self.client.get(reverse("timetable"), {"tab": "teachers", "teacher": self.t1.pk})
+        self.assertEqual(r_tch.status_code, 200)
+        self.assertContains(r_tch, "NAFISA TOSHNAZAROVA")
+        self.assertContains(r_tch, "26-SPM-01, 26-SPM-02")
+
+    def test_timetable_pdf_exports(self):
+        for params in [
+            {"tab": "groups", "group": self.g1.pk},
+            {"tab": "groups", "all": "1"},
+            {"tab": "teachers", "teacher": self.t1.pk},
+            {"tab": "teachers", "all": "1"},
+        ]:
+            r = self.client.get(reverse("timetable_pdf"), params)
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r["Content-Type"], "application/pdf")
+            self.assertTrue(r.content.startswith(b"%PDF"))

@@ -555,3 +555,27 @@ class StudentMovementEvent(models.Model):
     @property
     def duration_minutes(self):
         return round(self.duration_seconds / 60, 1) if self.duration_seconds else 0
+
+
+class KioskConfig(models.Model):
+    """Admin tanlagan faol kamera va xona sozlamasi (talaba kioski shu xonaga yozadi)."""
+
+    active_room = models.CharField("Faol xona", max_length=50, blank=True, default="")
+    camera_name = models.CharField("Kamera nomi", max_length=60, blank=True, default="")
+    updated_at = models.DateTimeField("Yangilangan", auto_now=True)
+
+    class Meta:
+        verbose_name = "Kiosk sozlamasi"
+        verbose_name_plural = "Kiosk sozlamalari"
+
+    def __str__(self):
+        return self.active_room or "Xona tanlanmagan"
+
+    @classmethod
+    def get_active_room(cls):
+        row = cls.objects.filter(pk=1).values_list("active_room", flat=True).first()
+        return (row or "").strip()
+
+    @classmethod
+    def get_active(cls):
+        return cls.objects.filter(pk=1).first()

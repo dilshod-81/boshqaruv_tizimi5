@@ -1,0 +1,226 @@
+/* aSc uslubidagi haftalik dars jadvali */
+.tt-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  align-items: center;
+  justify-content: space-between;
+}
+.tt-tabs {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.tt-tab {
+  display: inline-block;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 600;
+}
+.tt-tab:hover { border-color: var(--accent); }
+.tt-tab.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.tt-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.tt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.tt-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.tt-zoom-btn {
+  padding: 6px 10px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+.tt-zoom-label {
+  min-width: 44px;
+  text-align: center;
+  font-size: .85rem;
+  color: var(--muted);
+}
+
+/* Jadval varag'i (oq qog'oz ko'rinishida, ranglar bir xil kontrastda chiqadi) */
+.tt-sheet-wrap {
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.tt-sheet {
+  background: #ffffff;
+  color: #111827;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 18px 20px 14px;
+  min-width: 920px;
+  transform-origin: top left;
+}
+.tt-sheet.tt-zoom-80 { font-size: 80%; }
+.tt-sheet.tt-zoom-90 { font-size: 90%; }
+.tt-sheet.tt-zoom-100 { font-size: 100%; }
+.tt-sheet.tt-zoom-110 { font-size: 110%; }
+.tt-sheet.tt-zoom-120 { font-size: 120%; }
+
+.tt-title {
+  margin: 0 0 12px;
+  text-align: center;
+  font-size: 2.1em;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: #000000;
+  line-height: 1.15;
+}
+
+.tt-grid {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  border: 1.5px solid #111111;
+}
+.tt-grid th,
+.tt-grid td {
+  border: 1px solid #222222;
+  padding: 0;
+  vertical-align: top;
+}
+.tt-grid thead th {
+  background: #ffffff;
+  color: #111111;
+  text-align: center;
+  vertical-align: middle;
+  padding: 6px 4px;
+  font-weight: 400;
+}
+.tt-col-day {
+  width: 72px;
+}
+.tt-para-num {
+  display: block;
+  font-size: 1.35em;
+  line-height: 1.15;
+}
+.tt-para-time {
+  display: block;
+  font-size: 0.78em;
+  color: #222222;
+  margin-top: 2px;
+  white-space: nowrap;
+}
+.tt-day-cell {
+  text-align: center;
+  vertical-align: middle !important;
+  font-size: 1.45em;
+  font-weight: 400;
+  color: #111111;
+  height: 102px;
+  background: #ffffff;
+}
+.tt-slot-cell {
+  height: 102px;
+  background: #ffffff;
+}
+.tt-cell-stack {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 102px;
+}
+.tt-card {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 4px 5px;
+  color: #111111;
+  border-bottom: 1px solid #222222;
+  overflow: hidden;
+}
+.tt-card:last-child {
+  border-bottom: 0;
+}
+.tt-card.tt-partial-single {
+  flex: 0 0 56%;
+  border-bottom: 1px solid #333333;
+}
+.tt-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 0.7em;
+  font-weight: 700;
+  line-height: 1.15;
+}
+.tt-card-room { white-space: nowrap; }
+.tt-card-period { white-space: nowrap; }
+.tt-card-subject {
+  text-align: center;
+  font-size: 0.72em;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 3px 2px;
+  word-break: break-word;
+}
+.tt-card-footer {
+  font-size: 0.68em;
+  line-height: 1.15;
+  text-align: center;
+  word-break: break-word;
+}
+.tt-card-footer.tt-footer-left {
+  text-align: left;
+}
+
+/* Pastel fan ranglari */
+.tt-c0 { background: #b89ce8; }
+.tt-c1 { background: #e4f7c5; }
+.tt-c2 { background: #e884b1; }
+.tt-c3 { background: #aef5f9; }
+.tt-c4 { background: #ffd8a8; }
+.tt-c5 { background: #b5d8ff; }
+.tt-c6 { background: #b8f2d8; }
+.tt-c7 { background: #ffb8b8; }
+.tt-c8 { background: #fff1a8; }
+.tt-c9 { background: #c7ceea; }
+.tt-c-default { background: #e5e7eb; }
+
+.tt-sheet-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 6px;
+  font-size: 0.78em;
+  color: #222222;
+}
+
+@media print {
+  @page { size: A4 landscape; margin: 8mm; }
+  body { background: #ffffff !important; }
+  nav.top, .tt-no-print, footer.site, .messages { display: none !important; }
+  main { max-width: none; padding: 0; margin: 0; }
+  .tt-sheet-wrap { overflow: visible; padding: 0; }
+  .tt-sheet {
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    min-width: 0;
+    width: 100%;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

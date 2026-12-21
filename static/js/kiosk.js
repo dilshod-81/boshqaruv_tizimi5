@@ -5,6 +5,9 @@
   const PROFILE_URL = cfg.profileUrl;
   const CHECKIN_URL = cfg.checkinUrl;
   const PRESENCE_URL = cfg.presenceUrl || "";
+  const CONFIG_URL = cfg.configUrl || "";
+  const ACTIVE_ROOM = cfg.activeRoom || "";
+  const IS_ADMIN = cfg.isAdmin === "1";
 
   const camGrid = document.getElementById("camGrid");
   const addCamBtn = document.getElementById("addCamBtn");
@@ -16,6 +19,8 @@
   const csrf = window.DavomatLiveness.getCsrfToken();
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const isStrictEnabled = () => Boolean(strictToggle && strictToggle.checked);
+  const isMirrored = (slot) => (slot.mirrorCheck ? slot.mirrorCheck.checked : true);
   let pinBusy = false;
   let countNew = 0, countSpoof = 0;
   let slotSeq = 0;
@@ -86,7 +91,7 @@
   }
 
   function renderSlotBadge(slot) {
-    if (!slot.presenceBadge) return;
+    if (!IS_ADMIN || !slot.presenceBadge) return;
     if (!slot.roleSelect || !slot.roleSelect.value || !slot.roomInput || !slot.roomInput.value.trim()) {
       slot.presenceBadge.innerHTML =
         `<span>Turi va xona tanlanmagan</span><span>Kamera kutmoqda</span>`;
@@ -119,6 +124,26 @@
     } catch (e) {
       return { ok: false, error: "Server xatosi (" + res.status + ")" };
     }
+  }
+
+  async function saveAdminKioskConfig(room, camName) {
+    if (!IS_ADMIN || !CONFIG_URL) return;
+    try {
+      await fetch(CONFIG_URL, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
+        body: JSON.stringify({ active_room: room || "", camera_name: camName || "" }),
+      });
+    } catch (e) {}
+  }
+
+  function selectedSlotCamLabel(slot) {
+    if (slot.select && slot.select.selectedOptions && slot.select.selectedOptions[0]) {
+      const txt = slot.select.selectedOptions[0].textContent || "";
+      if (txt && txt !== "Kamera topilmadi") return txt;
+    }
+    return slot.title;
   }
 
   // PIN bilan kirish
@@ -155,9 +180,9 @@
   pinInput.addEventListener("keydown", (e) => { if (e.key === "Enter") submitPin(); });
 
   function updateRemoveButtons() {
-    const showRemove = slots.length > 1;
+    const showRemove = IS_ADMIN && slots.length > 1;
     slots.forEach((s) => {
-      s.removeBtn.hidden = !showRemove;
+      if (s.removeBtn) s.removeBtn.hidden = !showRemove;
     });
   }
 
@@ -171,6 +196,7 @@
   }
 
   async function populateSelect(slot, cams) {
+    if (!slot.select) return;
     const activeTrack = slot.video.srcObject && slot.video.srcObject.getVideoTracks()[0];
     const activeId = activeTrack && activeTrack.getSettings ? activeTrack.getSettings().deviceId : "";
     slot.select.innerHTML = "";
@@ -194,6 +220,7 @@
     if (slot.video.srcObject) {
       slot.video.srcObject.getTracks().forEach((t) => t.stop());
       slot.video.srcObject = null;
+      await sleep(150);
     }
     slot.frozenBlackTicks = 0;
     slot.prevProbe = null;
@@ -225,18 +252,25 @@
       slot.video.srcObject = null;
     }
     slot.tracker.reset(false);
-    slot.stage.className = "cam-stage setup";
-    if (slot.setupOverlay) slot.setupOverlay.hidden = false;
-    slot.miniMsg.textContent = "Kamera turi va xonani tanlang";
+    if (IS_ADMIN) {
+      slot.stage.className = "cam-stage setup";
+      if (slot.setupOverlay) slot.setupOverlay.hidden = false;
+      slot.miniMsg.textContent = "Kamera turi va xonani tanlang";
+    } else {
+      slot.stage.className = "cam-stage";
+      slot.miniMsg.textContent = "Kamera to'xtatildi";
+    }
   }
 
   function isSlotConfigured(slot) {
+    if (!IS_ADMIN) return true;
     const role = slot.roleSelect ? slot.roleSelect.value.trim() : "";
     const room = slot.roomInput ? slot.roomInput.value.trim() : "";
     return Boolean(role && room);
   }
 
   function highlightMissingFields(slot) {
+    if (!IS_ADMIN || !slot.roleSelect || !slot.roomInput) return;
     const missingRole = !slot.roleSelect.value.trim();
     const missingRoom = !slot.roomInput.value.trim();
     slot.roleSelect.classList.toggle("cam-field-missing", missingRole);
@@ -288,43 +322,59 @@
   }
 
   async function addCameraSlot(preferredDeviceId) {
+    if (!IS_ADMIN && slots.length >= 1) return slots[0];
     slotSeq++;
-    const title = `Kamera ${slotSeq}`;
+    const title = IS_ADMIN ? `Kamera ${slotSeq}` : "Kamera";
     const card = document.createElement("div");
     card.className = "cam-card";
-    card.innerHTML =
-      `<div class="cam-card-head">` +
-        `<span class="cam-card-title">${esc(title)}</span>` +
-        `<select aria-label="${esc(title)} tanlash"></select>` +
-        `<select class="cam-role" aria-label="${esc(title)} turi">` +
-          `<option value="">Turi...</option>` +
-          `<option value="classroom">Sinf xonasi</option>` +
-          `<option value="corridor">Koridor</option>` +
-        `</select>` +
-        `<input type="text" class="cam-room" list="roomOptions" placeholder="Xona" maxlength="50" autocomplete="off" spellcheck="false" aria-label="${esc(title)} xonasi">` +
-        `<label class="cam-mirror-lbl"><input type="checkbox" checked> Oynali</label>` +
-        `<button type="button" class="btn-sm cam-retry">Qayta</button>` +
-        `<button type="button" class="btn-sm btn-close cam-remove" title="Yopish" hidden>×</button>` +
-      `</div>` +
-      `<div class="cam-presence-badge"></div>` +
-      `<div class="cam-stage setup">` +
-        `<video class="mirrored" autoplay muted playsinline></video>` +
-        `<canvas></canvas>` +
-        `<div class="cam-setup-overlay">` +
-          `<div class="cam-setup-text">Kamerani ochish uchun turi (Sinf xonasi / Koridor) va xonani tanlang</div>` +
-          `<button type="button" class="btn-sm cam-open-btn">Kamerani ochish</button>` +
+    if (IS_ADMIN) {
+      card.innerHTML =
+        `<div class="cam-card-head">` +
+          `<span class="cam-card-title">${esc(title)}</span>` +
+          `<select aria-label="${esc(title)} tanlash"></select>` +
+          `<select class="cam-role" aria-label="${esc(title)} turi">` +
+            `<option value="">Turi...</option>` +
+            `<option value="classroom">Sinf xonasi</option>` +
+            `<option value="corridor">Koridor</option>` +
+          `</select>` +
+          `<input type="search" name="camera_room" class="cam-room" list="roomOptions" placeholder="Xona" maxlength="50" autocomplete="off" spellcheck="false" aria-label="${esc(title)} xonasi">` +
+          `<label class="cam-mirror-lbl"><input type="checkbox" checked> Oynali</label>` +
+          `<button type="button" class="btn-sm cam-retry">Qayta</button>` +
+          `<button type="button" class="btn-sm btn-close cam-remove" title="Yopish" hidden>×</button>` +
         `</div>` +
-      `</div>` +
-      `<div class="cam-mini-msg">Kamera turi va xonani tanlang</div>`;
+        `<div class="cam-presence-badge"></div>` +
+        `<div class="cam-stage setup">` +
+          `<video class="mirrored" autoplay muted playsinline></video>` +
+          `<canvas></canvas>` +
+          `<div class="cam-setup-overlay">` +
+            `<div class="cam-setup-text">Kamerani ochish uchun turi (Sinf xonasi / Koridor) va xonani tanlang</div>` +
+            `<button type="button" class="btn-sm cam-open-btn">Kamerani ochish</button>` +
+          `</div>` +
+        `</div>` +
+        `<div class="cam-mini-msg">Kamera turi va xonani tanlang</div>`;
+    } else {
+      card.innerHTML =
+        `<div class="cam-card-head cam-single">` +
+          `<span class="cam-card-title">${esc(title)}</span>` +
+          `<button type="button" class="btn-sm cam-retry">Qayta</button>` +
+        `</div>` +
+        `<div class="cam-stage">` +
+          `<video class="mirrored" autoplay muted playsinline></video>` +
+          `<canvas></canvas>` +
+        `</div>` +
+        `<div class="cam-mini-msg">Kamera ulanmoqda...</div>`;
+    }
     camGrid.appendChild(card);
 
     const probeCanvas = document.createElement("canvas");
     probeCanvas.width = 24;
     probeCanvas.height = 24;
 
-    const urlRoom = new URLSearchParams(window.location.search).get("room") || "";
+    const urlRoom = IS_ADMIN ? (new URLSearchParams(window.location.search).get("room") || "") : "";
     const roomInput = card.querySelector(".cam-room");
-    if (slotSeq === 1 && urlRoom) roomInput.value = urlRoom;
+    if (IS_ADMIN && slotSeq === 1 && (urlRoom || ACTIVE_ROOM) && roomInput) {
+      roomInput.value = urlRoom || ACTIVE_ROOM;
+    }
 
     const slot = {
       id: slotSeq,
@@ -356,7 +406,7 @@
       preferredDeviceId: preferredDeviceId || null,
       active: true,
       tracker: new window.DavomatLiveness.FaceTracker({
-        strict: strictToggle.checked,
+        strict: isStrictEnabled(),
         retryMs: 2000,
         sharedRecentStudents,
         cameraKey: title,
@@ -371,13 +421,13 @@
         return;
       }
       if (slot.starting) return;
-      slot.roleSelect.classList.remove("cam-field-missing");
-      slot.roomInput.classList.remove("cam-field-missing");
+      if (slot.roleSelect) slot.roleSelect.classList.remove("cam-field-missing");
+      if (slot.roomInput) slot.roomInput.classList.remove("cam-field-missing");
       slot.starting = true;
       try {
         const chosenId = deviceIdOverride !== undefined
           ? deviceIdOverride
-          : (slot.select.value || slot.preferredDeviceId || null);
+          : ((slot.select && slot.select.value) || slot.preferredDeviceId || null);
         await startSlotStream(slot, chosenId);
         const cams = await listCameras();
         const activeTrack = slot.video.srcObject && slot.video.srcObject.getVideoTracks()[0];
@@ -387,115 +437,153 @@
             await startSlotStream(slot, realCam.deviceId);
           }
         }
-        await populateSelect(slot, cams);
-        slot.tracker.setCameraRole(slot.roleSelect.value);
+        if (slot.select) await populateSelect(slot, cams);
+        const role = slot.roleSelect ? slot.roleSelect.value : "classroom";
+        slot.tracker.setCameraRole(role);
         slot.tracker.reset(false);
         renderSlotBadge(slot);
+        if (IS_ADMIN && role === "classroom" && slot.roomInput) {
+          saveAdminKioskConfig(slot.roomInput.value.trim(), selectedSlotCamLabel(slot));
+        }
         if (!pinBusy) {
-          showMsg(`<div class="sub">Kamera tayyor. Bir nechta talaba va kameralar parallel kuzatilmoqda...</div>`);
+          showMsg(
+            IS_ADMIN
+              ? `<div class="sub">Kamera tayyor. Bir nechta talaba va kameralar parallel kuzatilmoqda...</div>`
+              : `<div class="sub">Kamera tayyor. Yuzingizni kameraga ko'rsating...</div>`
+          );
         }
       } catch (e) {
         slot.started = false;
         slot.stage.className = "cam-stage err";
         if (slot.setupOverlay) slot.setupOverlay.hidden = false;
-        slot.miniMsg.textContent = `Kamera ishlamadi: ${e.message}`;
+        const inUse = e && (e.name === "NotReadableError" || /in use/i.test(e.message || ""));
+        const errText = inUse
+          ? "Kamera boshqa oyna yoki dasturda band — uni yopib «Qayta» ni bosing"
+          : `Kamera ishlamadi: ${e.message}`;
+        slot.miniMsg.textContent = errText;
+        if (!pinBusy && (inUse || !IS_ADMIN)) {
+          showMsg(`<div class="name">Kamera ishlamadi</div><div class="sub">${esc(errText)}</div>`);
+        }
       } finally {
         slot.starting = false;
       }
     }
 
-    slot.roleSelect.addEventListener("change", async () => {
-      slot.roleSelect.classList.remove("cam-field-missing");
-      if (!isSlotConfigured(slot)) {
-        if (slot.started) stopSlotStream(slot);
-        renderSlotBadge(slot);
-        return;
-      }
-      slot.tracker.setCameraRole(slot.roleSelect.value);
-      slot.tracker.reset(false);
-      renderSlotBadge(slot);
-      if (!slot.started) await ensureSlotStarted();
-    });
-
-    slot.roomInput.addEventListener("input", async () => {
-      slot.roomInput.classList.remove("cam-field-missing");
-      if (!slot.roomInput.value.trim()) {
-        if (slot.started) stopSlotStream(slot);
-        renderSlotBadge(slot);
-        return;
-      }
-      if (!slot.started && isSlotConfigured(slot) && isKnownRoomOption(slot.roomInput.value)) {
-        await ensureSlotStarted();
-      }
-    });
-
-    slot.roomInput.addEventListener("change", async () => {
-      if (!isSlotConfigured(slot)) {
-        if (slot.started) stopSlotStream(slot);
-        return;
-      }
-      if (!slot.started) await ensureSlotStarted();
-    });
-
-    slot.roomInput.addEventListener("keydown", async (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        await ensureSlotStarted();
-      }
-    });
-
-    slot.openBtn.addEventListener("click", async () => {
-      await ensureSlotStarted();
-    });
-
-    slot.mirrorCheck.addEventListener("change", () => {
-      slot.video.classList.toggle("mirrored", slot.mirrorCheck.checked);
-    });
-
-    slot.select.addEventListener("change", async () => {
-      slot.preferredDeviceId = slot.select.value || null;
-      if (!slot.started) {
-        if (isSlotConfigured(slot)) await ensureSlotStarted(slot.preferredDeviceId);
-        return;
-      }
-      try {
-        await startSlotStream(slot, slot.select.value);
+    if (slot.roleSelect) {
+      slot.roleSelect.addEventListener("change", async () => {
+        slot.roleSelect.classList.remove("cam-field-missing");
+        if (!isSlotConfigured(slot)) {
+          if (slot.started) stopSlotStream(slot);
+          renderSlotBadge(slot);
+          return;
+        }
+        slot.tracker.setCameraRole(slot.roleSelect.value);
         slot.tracker.reset(false);
-      } catch (e) {
-        slot.stage.className = "cam-stage err";
-        slot.miniMsg.textContent = "Kamerani almashtirib bo'lmadi";
-      }
-    });
+        renderSlotBadge(slot);
+        if (!slot.started) await ensureSlotStarted();
+      });
+    }
+
+    if (slot.roomInput) {
+      slot.roomInput.addEventListener("input", async () => {
+        slot.roomInput.classList.remove("cam-field-missing");
+        if (!slot.roomInput.value.trim()) {
+          if (slot.started) stopSlotStream(slot);
+          renderSlotBadge(slot);
+          return;
+        }
+        if (!slot.started && isSlotConfigured(slot) && isKnownRoomOption(slot.roomInput.value)) {
+          await ensureSlotStarted();
+        }
+      });
+
+      slot.roomInput.addEventListener("change", async () => {
+        const val = slot.roomInput.value.trim();
+        if (IS_ADMIN && (!slot.roleSelect || slot.roleSelect.value !== "corridor")) {
+          saveAdminKioskConfig(val, selectedSlotCamLabel(slot));
+        }
+        if (!isSlotConfigured(slot)) {
+          if (slot.started) stopSlotStream(slot);
+          return;
+        }
+        if (!slot.started) await ensureSlotStarted();
+      });
+
+      slot.roomInput.addEventListener("keydown", async (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          await ensureSlotStarted();
+        }
+      });
+    }
+
+    if (slot.openBtn) {
+      slot.openBtn.addEventListener("click", async () => {
+        await ensureSlotStarted();
+      });
+    }
+
+    if (slot.mirrorCheck) {
+      slot.mirrorCheck.addEventListener("change", () => {
+        slot.video.classList.toggle("mirrored", slot.mirrorCheck.checked);
+      });
+    }
+
+    if (slot.select) {
+      slot.select.addEventListener("change", async () => {
+        slot.preferredDeviceId = slot.select.value || null;
+        if (!slot.started) {
+          if (isSlotConfigured(slot)) await ensureSlotStarted(slot.preferredDeviceId);
+          return;
+        }
+        try {
+          await startSlotStream(slot, slot.select.value);
+          slot.tracker.reset(false);
+          if (IS_ADMIN && slot.roleSelect && slot.roleSelect.value === "classroom" && slot.roomInput) {
+            saveAdminKioskConfig(slot.roomInput.value.trim(), selectedSlotCamLabel(slot));
+          }
+        } catch (e) {
+          slot.stage.className = "cam-stage err";
+          slot.miniMsg.textContent = "Kamerani almashtirib bo'lmadi";
+        }
+      });
+    }
 
     slot.retryBtn.addEventListener("click", async () => {
       if (!isSlotConfigured(slot)) {
         highlightMissingFields(slot);
         return;
       }
-      await ensureSlotStarted(slot.select.value || null);
+      await ensureSlotStarted(slot.select ? (slot.select.value || null) : null);
     });
 
-    slot.removeBtn.addEventListener("click", () => {
-      slot.active = false;
-      if (slot.video.srcObject) slot.video.srcObject.getTracks().forEach((t) => t.stop());
-      const idx = slots.indexOf(slot);
-      if (idx >= 0) slots.splice(idx, 1);
-      card.remove();
-      updateRemoveButtons();
-    });
+    if (slot.removeBtn) {
+      slot.removeBtn.addEventListener("click", () => {
+        slot.active = false;
+        if (slot.video.srcObject) slot.video.srcObject.getTracks().forEach((t) => t.stop());
+        const idx = slots.indexOf(slot);
+        if (idx >= 0) slots.splice(idx, 1);
+        card.remove();
+        updateRemoveButtons();
+      });
+    }
 
     slots.push(slot);
     updateRemoveButtons();
 
-    const cams = await listCameras();
-    await populateSelect(slot, cams);
-    if (preferredDeviceId && slot.select.querySelector(`option[value="${CSS.escape(preferredDeviceId)}"]`)) {
-      slot.select.value = preferredDeviceId;
+    if (IS_ADMIN) {
+      const cams = await listCameras();
+      await populateSelect(slot, cams);
+      if (preferredDeviceId && slot.select && slot.select.querySelector(`option[value="${CSS.escape(preferredDeviceId)}"]`)) {
+        slot.select.value = preferredDeviceId;
+      }
+    } else {
+      await ensureSlotStarted(null);
     }
     return slot;
   }
 
-  // Modellarni yuklash va birinchi kamera kartasini tayyorlash (kamera turi va xona tanlangach ochiladi)
+  // Modellarni yuklash va kamera kartasini tayyorlash
   try {
     await window.DavomatLiveness.loadModels(MODEL_URL);
     await addCameraSlot(null);
@@ -504,18 +592,21 @@
     return;
   }
 
-  strictToggle.addEventListener("change", () => {
-    slots.forEach((s) => s.tracker.setStrict(strictToggle.checked));
-  });
+  if (strictToggle) {
+    strictToggle.addEventListener("change", () => {
+      slots.forEach((s) => s.tracker.setStrict(strictToggle.checked));
+    });
+  }
 
-  addCamBtn.addEventListener("click", async () => {
-    const cams = await listCameras();
-    const usedIds = new Set(slots.map((s) => s.select.value).filter(Boolean));
-    const nextCam = cams.find((c) => !usedIds.has(c.deviceId));
-    await addCameraSlot(nextCam ? nextCam.deviceId : null);
-  });
-
-  showMsg(`<div class="sub">Kamera ochilishi uchun turi (Sinf xonasi / Koridor) va xonani tanlang.</div>`);
+  if (IS_ADMIN && addCamBtn) {
+    addCamBtn.addEventListener("click", async () => {
+      const cams = await listCameras();
+      const usedIds = new Set(slots.map((s) => s.select && s.select.value).filter(Boolean));
+      const nextCam = cams.find((c) => !usedIds.has(c.deviceId));
+      await addCameraSlot(nextCam ? nextCam.deviceId : null);
+    });
+    showMsg(`<div class="sub">Kamera ochilishi uchun turi (Sinf xonasi / Koridor) va xonani tanlang.</div>`);
+  }
 
   function stopAllCameras() {
     slots.forEach((s) => {
@@ -536,12 +627,12 @@
     const elapsed = performance.now() - t0;
 
     const tracks = slot.tracker.update(dets, slot.video);
-    slot.tracker.drawOverlay(slot.canvas, slot.video, slot.mirrorCheck.checked);
+    slot.tracker.drawOverlay(slot.canvas, slot.video, isMirrored(slot));
     slot.lastVisibleCount = dets.length;
     renderSlotBadge(slot);
 
-    const camRoom = slot.roomInput.value.trim();
-    const camRole = slot.roleSelect ? slot.roleSelect.value : "classroom";
+    const camRoom = (IS_ADMIN && slot.roomInput) ? slot.roomInput.value.trim() : "";
+    const camRole = (IS_ADMIN && slot.roleSelect) ? slot.roleSelect.value : "classroom";
     slot.tracker.setCameraRole(camRole);
     slot.tracker.setCameraKey(`${slot.title}|${camRole}|${camRoom}`);
 
@@ -557,12 +648,12 @@
       slot.miniMsg.textContent = "Soxta / harakatsiz rasm aniqlandi!";
     } else {
       slot.stage.className = "cam-stage";
-      slot.miniMsg.textContent = strictToggle.checked
+      slot.miniMsg.textContent = isStrictEnabled()
         ? `${dets.length} ta yuz · jonlilik tekshirilmoqda...`
         : `${dets.length} ta yuz · aniqlanmoqda...`;
     }
 
-    if (camRole === "classroom" && PRESENCE_URL && !slot.pinging && Date.now() - slot.lastPingAt >= 10000) {
+    if (IS_ADMIN && camRole === "classroom" && camRoom && PRESENCE_URL && !slot.pinging && Date.now() - slot.lastPingAt >= 10000) {
       slot.pinging = true;
       slot.lastPingAt = Date.now();
       const qs = new URLSearchParams({ room: camRoom, camera_name: slot.title, ping: "1" });
@@ -592,7 +683,7 @@
     slot.sending = true;
     postJson({
       items: allItems,
-      strict: strictToggle.checked,
+      strict: isStrictEnabled(),
       camera_room: camRoom,
       camera_name: slot.title,
       camera_role: camRole,
@@ -604,7 +695,7 @@
           if (batch.length) {
             slot.tracker.applyResults(batch.map((b) => ({ track_id: b.track_id, ok: false, error: errMsg })));
           }
-          slot.tracker.drawOverlay(slot.canvas, slot.video, slot.mirrorCheck.checked);
+          slot.tracker.drawOverlay(slot.canvas, slot.video, isMirrored(slot));
           return;
         }
         if (resp.room_stats && camRole === "classroom") {
@@ -613,7 +704,7 @@
         }
         const results = resp.results || [];
         slot.tracker.applyResults(results);
-        slot.tracker.drawOverlay(slot.canvas, slot.video, slot.mirrorCheck.checked);
+        slot.tracker.drawOverlay(slot.canvas, slot.video, isMirrored(slot));
 
         for (const r of results) {
           if (r.ok && r.teacher && r.redirect) {
@@ -672,7 +763,7 @@
       .catch(() => {
         if (!slot.active) return;
         slot.tracker.applyResults(batch.map((b) => ({ track_id: b.track_id, ok: false, error: "Tarmoq xatosi" })));
-        slot.tracker.drawOverlay(slot.canvas, slot.video, slot.mirrorCheck.checked);
+        slot.tracker.drawOverlay(slot.canvas, slot.video, isMirrored(slot));
       })
       .finally(() => {
         slot.sending = false;

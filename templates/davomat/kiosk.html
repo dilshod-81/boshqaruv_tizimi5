@@ -5,13 +5,21 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Davomat kioski — Video oqimi</title>
-<link rel="stylesheet" href="{% static 'css/kiosk.css' %}?v=6">
+<link rel="stylesheet" href="{% static 'css/kiosk.css' %}?v=8">
 </head>
 <body>
   <header class="kiosk-head">
     <div>
       <h1>Video davomat</h1>
-      <div class="subhead">Bir vaqtda bir nechta talaba va bir nechta kamerani avtomatik boshqaradi</div>
+      <div class="subhead">
+        {% if is_admin %}
+          Bir vaqtda bir nechta talaba va bir nechta kamerani avtomatik boshqaradi
+        {% elif active_room %}
+          Kameraga qarang — davomatingiz avtomatik belgilanadi (Faol xona: {{ active_room }})
+        {% else %}
+          Kameraga qarang — davomatingiz avtomatik belgilanadi
+        {% endif %}
+      </div>
     </div>
     <div id="clock"></div>
   </header>
@@ -19,6 +27,7 @@
 
   <div class="kiosk-grid">
     <div class="cam-col">
+      {% if is_admin %}
       <div class="toolbar">
         <button type="button" id="addCamBtn" class="btn-sm">+ Kamera qo'shish</button>
         <label class="toggle">
@@ -26,6 +35,7 @@
           <span>Qattiq himoya (ko'z yumish)</span>
         </label>
       </div>
+      {% endif %}
 
       <div id="camGrid" class="cam-grid"></div>
 
@@ -34,7 +44,7 @@
       <details>
         <summary>Yuz tanilmasa — PIN bilan kirish</summary>
         <div class="pinrow">
-          <input id="pin" type="password" inputmode="numeric" maxlength="10" placeholder="PIN" autocomplete="off">
+          <input id="pin" name="student_pin" type="password" inputmode="numeric" maxlength="10" placeholder="PIN" autocomplete="one-time-code">
           <button id="pinBtn" type="button">OK</button>
         </div>
       </details>
@@ -61,13 +71,18 @@
 <div id="cfg" hidden
      data-profile-url="{% url 'profile' %}"
      data-checkin-url="{% url 'checkin' %}"
-     data-presence-url="{% url 'kiosk_presence' %}"></div>
+     data-presence-url="{% if is_admin %}{% url 'kiosk_presence' %}{% endif %}"
+     data-config-url="{% if is_admin %}{% url 'kiosk_config' %}{% endif %}"
+     data-active-room="{{ active_room }}"
+     data-is-admin="{% if is_admin %}1{% else %}0{% endif %}"></div>
+{% if is_admin %}
 <datalist id="roomOptions">
   {% for rm in rooms %}<option value="{{ rm }}">{% endfor %}
 </datalist>
+{% endif %}
 
 <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js"></script>
 <script src="{% static 'js/liveness.js' %}?v=23"></script>
-<script src="{% static 'js/kiosk.js' %}?v=23"></script>
+<script src="{% static 'js/kiosk.js' %}?v=28"></script>
 </body>
 </html>

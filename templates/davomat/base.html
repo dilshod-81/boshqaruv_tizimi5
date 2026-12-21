@@ -8,11 +8,13 @@
 <link rel="stylesheet" href="{% static 'css/base.css' %}?v=3">
 <link rel="stylesheet" href="{% static 'css/utils.css' %}">
 <script src="{% static 'js/confirm.js' %}" defer></script>
+{% block extra_head %}{% endblock %}
 </head>
 <body>
 <nav class="top">
   <span class="brand">Davomat</span>
   <a href="{% url 'kiosk' %}">Kamera</a>
+  <a href="{% url 'timetable' %}">Dars jadvali</a>
   {% if user.is_authenticated %}
     <a href="{% url 'present_list' %}">O'tganlar</a>
     <a href="{% url 'absent_list' %}">O'tmaganlar</a>

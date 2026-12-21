@@ -7,10 +7,11 @@
 <p class="muted">100+ talabani bir vaqtda kamera oqimidan yoki yozib olingan video fayldan avtomatik ajratib belgilash.</p>
 
 {% csrf_token %}
-<div id="vcfg" hidden data-process-url="{% url 'video_attendance_process' %}"></div>
-<datalist id="roomOptions">
-  {% for rm in rooms %}<option value="{{ rm }}">{% endfor %}
-</datalist>
+<div id="vcfg" hidden
+     data-process-url="{% url 'video_attendance_process' %}"
+     data-config-url="{% if is_admin %}{% url 'kiosk_config' %}{% endif %}"
+     data-active-room="{{ active_room }}"
+     data-is-admin="{% if is_admin %}1{% else %}0{% endif %}"></div>
 
 <div class="panel">
   <div class="row">
@@ -22,6 +23,16 @@
       {% endfor %}
     </select>
 
+    {% if is_admin %}
+    <label for="roomSelect">Xona:</label>
+    <select id="roomSelect">
+      <option value="">Barcha xonalar</option>
+      {% for rm in rooms %}
+        <option value="{{ rm }}" {% if rm == active_room %}selected{% endif %}>{{ rm }}</option>
+      {% endfor %}
+    </select>
+    {% endif %}
+
     <button type="button" class="btn primary" id="modeCamBtn">Jonli kamera</button>
     <button type="button" class="btn" id="modeFileBtn">Video fayl yuklash</button>
 
@@ -29,6 +40,12 @@
       <input type="checkbox" id="strictCheck">
       <span>Qattiq jonlilik (ko'z yumish)</span>
     </label>
+
+    {% if is_admin %}
+    <span id="kioskRoomHint" class="muted">
+      {% if active_room %}Kiosk faol xonasi: {{ active_room }}{% endif %}
+    </span>
+    {% endif %}
   </div>
 </div>
 
@@ -36,7 +53,9 @@
 <div class="panel" id="camPanel">
   <div class="row mb-16">
     <button type="button" class="btn primary" id="startCamBtn">Kamerani yoqish</button>
+    {% if is_admin %}
     <button type="button" class="btn" id="addCamBtn">+ Kamera qo'shish</button>
+    {% endif %}
     <button type="button" class="btn danger" id="stopCamBtn" disabled>Hammasini to'xtatish</button>
     <span id="camStatus" class="muted">Tayyor</span>
   </div>
@@ -47,7 +66,14 @@
 <div class="panel" id="filePanel" hidden>
   <div class="row mb-16">
     <input type="file" id="videoFileInput" accept="video/*">
-    <input type="text" id="fileRoomInput" list="roomOptions" placeholder="Xona (mas. G-7)" maxlength="50" autocomplete="off" spellcheck="false">
+    {% if is_admin %}
+    <select id="fileRoomSelect" aria-label="Video xonasi">
+      <option value="">Barcha xonalar</option>
+      {% for rm in rooms %}
+        <option value="{{ rm }}" {% if rm == active_room %}selected{% endif %}>{{ rm }}</option>
+      {% endfor %}
+    </select>
+    {% endif %}
     <button type="button" class="btn primary" id="scanVideoBtn" disabled>Videoni tahlil qilish</button>
     <span id="fileStatus" class="muted">MP4 / WebM / MOV video tanlang</span>
   </div>
@@ -88,5 +114,5 @@
 
 <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js"></script>
 <script src="{% static 'js/liveness.js' %}?v=23"></script>
-<script src="{% static 'js/video_attendance.js' %}?v=20"></script>
+<script src="{% static 'js/video_attendance.js' %}?v=22"></script>
 {% endblock %}

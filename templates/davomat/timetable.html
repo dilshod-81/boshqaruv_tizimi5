@@ -1,0 +1,142 @@
+{% extends "davomat/base.html" %}
+{% load static %}
+{% block title %}Dars jadvali{% endblock %}
+
+{% block extra_head %}
+<link rel="stylesheet" href="{% static 'css/timetable.css' %}?v=1">
+<script src="{% static 'js/timetable.js' %}?v=1" defer></script>
+{% endblock %}
+
+{% block content %}
+<div class="panel tt-no-print">
+  <div class="tt-bar">
+    <div class="tt-tabs">
+      <a class="tt-tab {% if tab == 'groups' %}active{% endif %}"
+         href="?tab=groups{% if semester_id %}&amp;semester={{ semester_id }}{% endif %}">Guruhlar</a>
+      <a class="tt-tab {% if tab == 'teachers' %}active{% endif %}"
+         href="?tab=teachers{% if semester_id %}&amp;semester={{ semester_id }}{% endif %}">O'qituvchilar</a>
+    </div>
+
+    <form method="get" id="tt-filter-form" class="tt-controls">
+      <input type="hidden" name="tab" value="{{ tab }}">
+
+      {% if tab == 'groups' %}
+        {% if groups %}
+        <select name="group" aria-label="Guruh">
+          {% for g in groups %}
+          <option value="{{ g.pk }}" {% if selected_group and g.pk == selected_group.pk %}selected{% endif %}>
+            {{ g.name }}{% if g.pk not in scheduled_group_ids %} (bo'sh){% endif %}
+          </option>
+          {% endfor %}
+        </select>
+        {% endif %}
+      {% else %}
+        {% if teachers %}
+        <select name="teacher" aria-label="O'qituvchi">
+          {% for t in teachers %}
+          <option value="{{ t.pk }}" {% if selected_teacher and t.pk == selected_teacher.pk %}selected{% endif %}>
+            {{ t.full_name }}{% if t.pk not in scheduled_teacher_ids %} (bo'sh){% endif %}
+          </option>
+          {% endfor %}
+        </select>
+        {% endif %}
+      {% endif %}
+
+      {% if semesters %}
+      <select name="semester" aria-label="Semestr">
+        <option value="">Barcha faol semestrlar</option>
+        {% for sem in semesters %}
+        <option value="{{ sem.pk }}" {% if selected_semester and sem.pk == selected_semester.pk %}selected{% endif %}>
+          {{ sem.name }}
+        </option>
+        {% endfor %}
+      </select>
+      {% endif %}
+    </form>
+
+    {% if grid %}
+    <div class="tt-actions">
+      <div class="tt-zoom-group" aria-label="Masshtab">
+        <button type="button" id="tt-zoom-out" class="btn tt-zoom-btn" title="Kichraytirish">−</button>
+        <span id="tt-zoom-label" class="tt-zoom-label">100%</span>
+        <button type="button" id="tt-zoom-in" class="btn tt-zoom-btn" title="Kattalashtirish">+</button>
+      </div>
+      <button type="button" id="tt-print-btn" class="btn">Chop etish</button>
+      {% if tab == 'groups' and selected_group %}
+        <a class="btn primary" href="{% url 'timetable_pdf' %}?tab=groups&amp;group={{ selected_group.pk }}{% if semester_id %}&amp;semester={{ semester_id }}{% endif %}">PDF yuklab olish</a>
+        <a class="btn" href="{% url 'timetable_pdf' %}?tab=groups&amp;all=1{% if semester_id %}&amp;semester={{ semester_id }}{% endif %}">Barcha guruhlar (PDF)</a>
+      {% elif tab == 'teachers' and selected_teacher %}
+        <a class="btn primary" href="{% url 'timetable_pdf' %}?tab=teachers&amp;teacher={{ selected_teacher.pk }}{% if semester_id %}&amp;semester={{ semester_id }}{% endif %}">PDF yuklab olish</a>
+        <a class="btn" href="{% url 'timetable_pdf' %}?tab=teachers&amp;all=1{% if semester_id %}&amp;semester={{ semester_id }}{% endif %}">Barcha ustozlar (PDF)</a>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+</div>
+
+{% if grid %}
+<div class="tt-sheet-wrap">
+  <div id="tt-sheet" class="tt-sheet tt-zoom-100">
+    <h1 class="tt-title">{{ grid.title }}</h1>
+
+    <table class="tt-grid">
+      <thead>
+        <tr>
+          <th class="tt-col-day"></th>
+          {% for col in grid.columns %}
+          <th>
+            <span class="tt-para-num">{{ col.num }}</span>
+            <span class="tt-para-time">{{ col.label }}</span>
+          </th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in grid.rows %}
+        <tr>
+          <td class="tt-day-cell">{{ row.day_label }}</td>
+          {% for cell in row.cells %}
+          <td class="tt-slot-cell">
+            {% if cell.cards %}
+            <div class="tt-cell-stack">
+              {% for card in cell.cards %}
+              <div class="tt-card {{ card.color_class }}{% if card.is_partial and cell.cards|length == 1 %} tt-partial-single{% endif %}">
+                <div class="tt-card-top">
+                  {% if grid.mode == 'teacher' %}
+                    <span class="tt-card-period">{{ card.period }}</span>
+                    <span class="tt-card-room">{{ card.room }}</span>
+                  {% else %}
+                    <span class="tt-card-room">{{ card.room }}</span>
+                    <span class="tt-card-period">{{ card.period }}</span>
+                  {% endif %}
+                </div>
+                <div class="tt-card-subject">{{ card.title }}</div>
+                <div class="tt-card-footer{% if grid.mode == 'teacher' %} tt-footer-left{% endif %}">
+                  {{ card.footer }}
+                </div>
+              </div>
+              {% endfor %}
+            </div>
+            {% endif %}
+          </td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <div class="tt-sheet-footer">
+      <span>Amal qilish sanasi: {{ grid.valid_date|date:"d.m.Y" }}</span>
+      <span>{{ grid.semester_label }}</span>
+    </div>
+  </div>
+</div>
+{% if not grid.has_lessons %}
+<p class="muted mt-10 tt-no-print">Tanlangan {% if tab == 'teachers' %}o'qituvchi{% else %}guruh{% endif %} uchun faol semestrlarda dars jadvali kiritilmagan.</p>
+{% endif %}
+{% else %}
+<div class="panel">
+  <p class="muted m-0">Ko'rsatish uchun {% if tab == 'teachers' %}o'qituvchilar{% else %}guruhlar{% endif %} topilmadi.</p>
+</div>
+{% endif %}
+{% endblock %}

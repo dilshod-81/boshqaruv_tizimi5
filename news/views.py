@@ -38,7 +38,7 @@ from users.models import Teacher
 from users.utils import is_teacher
 
 from .models import (
-    Attendance, CameraSighting, Dars, DarsJadvali, Guruh, Sababli, Semestr, Student,
+    Attendance, CameraSighting, Dars, DarsJadvali, Guruh, KioskConfig, Sababli, Semestr, Student,
     StudentMovementEvent, StudentPresence, WrongRoomSighting, generate_pin,
 )
 from .attendance_service import (
@@ -49,6 +49,10 @@ from .attendance_service import (
 from .face_index import (
     MARGIN, TEACHER_THRESHOLD, THRESHOLD, append_diverse_sample,
     get_face_index, select_diverse_samples, valid_descriptor as _valid_descriptor,
+)
+from .timetable import (
+    build_timetable_pdf, get_group_timetable, get_teacher_timetable,
+    resolve_timetable_selection,
 )
 
 TEACHER_SESSION_SECONDS = 15 * 60  # yuz orqali kirgan ustoz sessiyasi 15 daqiqa
@@ -522,6 +526,10 @@ def _handle_sight_only(
     return res
 
 
+def _is_admin_user(user):
+    return bool(user.is_authenticated and (user.is_staff or user.is_superuser))
+
+
 def _active_rooms():
     return sorted({
         r.strip()
@@ -537,8 +545,52 @@ class KioskView(TemplateView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context["rooms"] = _active_rooms()
+        is_admin = _is_admin_user(self.request.user)
+        context["is_admin"] = is_admin
+        context["rooms"] = _active_rooms() if is_admin else []
+        context["active_room"] = KioskConfig.get_active_room()
         return context
+
+
+class KioskConfigView(View):
+    """Admin tanlagan faol xona va kamera sozlamasini saqlaydi."""
+    http_method_names = ["get", "post"]
+
+    def get(self, request, *args, **kwargs):
+        if not _is_admin_user(request.user):
+            return JsonResponse({"ok": False, "error": "Ruxsat yo'q"}, status=403)
+        cfg = KioskConfig.get_active()
+        return JsonResponse({
+            "ok": True,
+            "active_room": cfg.active_room if cfg else "",
+            "camera_name": cfg.camera_name if cfg else "",
+        })
+
+    def post(self, request, *args, **kwargs):
+        if not _is_admin_user(request.user):
+            return JsonResponse({"ok": False, "error": "Ruxsat yo'q"}, status=403)
+        try:
+            data = json.loads(request.body or "{}")
+        except json.JSONDecodeError:
+            return JsonResponse({"ok": False, "error": "Noto'g'ri so'rov"}, status=400)
+        if not isinstance(data, dict):
+            return JsonResponse({"ok": False, "error": "Noto'g'ri so'rov"}, status=400)
+
+        active_room = " ".join(str(data.get("active_room") or "").split())[:50]
+        camera_name = " ".join(str(data.get("camera_name") or "").split())[:60]
+        cfg, _ = KioskConfig.objects.get_or_create(pk=1)
+        cfg.active_room = active_room
+        if active_room:
+            if camera_name:
+                cfg.camera_name = camera_name
+        else:
+            cfg.camera_name = ""
+        cfg.save(update_fields=["active_room", "camera_name", "updated_at"])
+        return JsonResponse({
+            "ok": True,
+            "active_room": cfg.active_room,
+            "camera_name": cfg.camera_name,
+        })
 
 
 class KioskPresenceView(View):
@@ -561,8 +613,8 @@ class CheckinView(View):
     http_method_names = ["post"]
 
     def mark(self, student):
-        # davomat o'quvchining O'Z GURUHI darsiga yoziladi
-        return JsonResponse(mark_attendance(student))
+        # davomat o'quvchining O'Z GURUHI darsiga yoziladi; admin faol xona tanlagan bo'lsa shu xona tekshiriladi
+        return JsonResponse(mark_attendance(student, camera_room=KioskConfig.get_active_room()))
 
     def login_teacher(self, request, teacher):
         login(request, teacher.user, backend="django.contrib.auth.backends.ModelBackend")
@@ -845,6 +897,12 @@ class CheckinView(View):
         default_room = str(data.get("camera_room") or "").strip()[:50]
         default_name = str(data.get("camera_name") or "").strip()[:60]
         default_role = "corridor" if data.get("camera_role") == "corridor" else "classroom"
+        if default_role == "classroom" and not default_room:
+            cfg = KioskConfig.get_active()
+            if cfg and cfg.active_room:
+                default_room = cfg.active_room.strip()[:50]
+                if cfg.camera_name and (not default_name or default_name in ("Kamera", "Kamera 1")):
+                    default_name = cfg.camera_name.strip()[:60]
         items = data.get("items")
         if isinstance(items, list):
             return self.check_batch(
@@ -875,10 +933,13 @@ class VideoAttendanceView(StaffOrTeacherMixin, TemplateView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
+        is_admin = _is_admin_user(self.request.user)
+        context["is_admin"] = is_admin
         context["groups"] = self.get_groups()
         context["group_id"] = self.get_group_id()
         context["today"] = timezone.localdate()
-        context["rooms"] = _active_rooms()
+        context["rooms"] = _active_rooms() if is_admin else []
+        context["active_room"] = KioskConfig.get_active_room() if is_admin else ""
         return context
 
 
@@ -1030,6 +1091,8 @@ class VideoAttendanceBatchView(StaffOrTeacherMixin, View):
             sight_room = item_room or (mv.get("room", "") if mv else "")
             record_camera_sighting(obj, camera_name=sight_cam, camera_room=sight_room)
             res.update({"index": idx, "track_id": track_id, "student_id": obj.pk})
+            if sight_room:
+                res["room"] = sight_room
             seen_students[seen_key] = res
             seen_descriptors[seen_key] = desc
             if res.get("ok"):
@@ -3528,3 +3591,59 @@ class GroupRosterExportView(PdfBaseView):
                 f"Yuzi kiritilgan: {n_enrolled} &nbsp;|&nbsp; Yuzi kiritilmagan: {n_missing}",
             ],
         )
+
+
+# ---------- Dars jadvali (aSc uslubida: Guruhlar va O'qituvchilar) ----------
+
+class TimetableView(TemplateView):
+    """Hamma uchun ochiq haftalik dars jadvali (guruhlar va o'qituvchilar kesimida)."""
+    template_name = "davomat/timetable.html"
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx.update(resolve_timetable_selection(self.request))
+        return ctx
+
+
+class TimetablePdfView(View):
+    """Tanlangan (yoki barcha) guruh/o'qituvchi jadvalini A4 albom PDF qilib yuklab beradi."""
+
+    def get(self, request):
+        ctx = resolve_timetable_selection(request)
+        tab = ctx["tab"]
+        sem_id = ctx["semester_id"]
+        sem_label = ctx["semester_label"]
+        export_all = request.GET.get("all") == "1"
+
+        grids = []
+        if tab == "teachers":
+            if export_all:
+                for t in ctx["teachers"]:
+                    if t.pk in ctx["scheduled_teacher_ids"]:
+                        grids.append(get_teacher_timetable(t, semester_id=sem_id, semester_label=sem_label))
+                doc_title = "O'qituvchilar dars jadvali"
+                raw_name = "jadval_oqituvchilar"
+            elif ctx["selected_teacher"]:
+                grids.append(get_teacher_timetable(ctx["selected_teacher"], semester_id=sem_id, semester_label=sem_label))
+                doc_title = f"Dars jadvali — {ctx['selected_teacher'].full_name}"
+                raw_name = f"jadval_{ctx['selected_teacher'].full_name}"
+        else:
+            if export_all:
+                for g in ctx["groups"]:
+                    if g.pk in ctx["scheduled_group_ids"]:
+                        grids.append(get_group_timetable(g, semester_id=sem_id, semester_label=sem_label))
+                doc_title = "Guruhlar dars jadvali"
+                raw_name = "jadval_guruhlar"
+            elif ctx["selected_group"]:
+                grids.append(get_group_timetable(ctx["selected_group"], semester_id=sem_id, semester_label=sem_label))
+                doc_title = f"Dars jadvali — {ctx['selected_group'].name}"
+                raw_name = f"jadval_{ctx['selected_group'].name}"
+
+        if not grids:
+            raise Http404("Eksport qilish uchun dars jadvali topilmadi.")
+
+        safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_name).strip("_") or "dars_jadvali"
+        pdf_bytes = build_timetable_pdf(grids, fonts=_pdf_fonts(), doc_title=doc_title)
+        response = HttpResponse(pdf_bytes, content_type="application/pdf")
+        response["Content-Disposition"] = f'attachment; filename="{safe_name}.pdf"'
+        return response

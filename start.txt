@@ -12,3 +12,10 @@ https://is.gd/davomat_kamera
 py manage.py runserver --local
 
 https://api-v2.zrok.io/
+
+
+is.gd/davomat_kamera
+
+admin
+davomat
+
